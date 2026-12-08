@@ -274,6 +274,9 @@ main { padding: calc(var(--top) + 26px) 24px 100px; margin-right: var(--scan); o
 }
 .btn:hover { border-color: var(--ink-3); }
 .btn:disabled { opacity: .45; cursor: default; }
+.pagestrip { display: flex; align-items: flex-start; gap: 10px; margin: -8px 0 22px; padding-bottom: 14px; border-bottom: 1px solid var(--rule); }
+.pagestrip .pg { flex: none; padding-top: 6px; font-size: 13px; color: var(--zhu); white-space: nowrap; font-variant-numeric: tabular-nums; }
+.pagestrip .pagechars { margin: 0; }
 .e-body { display: grid; grid-template-columns: minmax(0, auto) minmax(300px, 1fr); gap: 28px; align-items: start; }
 /* 字条：原书的竖排释义，从右往左读 */
 .slipcard {
@@ -286,12 +289,23 @@ main { padding: calc(var(--top) + 26px) 24px 100px; margin-right: var(--scan); o
 .info { font-size: 14px; min-width: 0; }
 .info h3 { font: 600 14px var(--song); margin: 18px 0 8px; padding-top: 12px; border-top: 1px solid var(--rule); color: var(--zhu); letter-spacing: .1em; }
 .info h3:first-child { margin-top: 0; padding-top: 0; border-top: 0; }
+.info h3 small { font: 400 12px var(--ui); color: var(--ink-3); margin-left: 8px; letter-spacing: 0; }
+.wstext:empty { display: none; }
+.ws-body p { margin: 0 0 .5em; font: 16px/1.9 var(--sys-cjk), "KX Han Serif", "Jigmo", serif; text-align: justify; }
+.ws-body .ws-add { font-size: 14.5px; color: var(--ink-2); padding-left: .8em; border-left: 2px solid var(--rule); }
+.ws-body .ws-add b { color: var(--zhu); font-weight: 600; margin-right: .3em; }
+.ws-warn { margin: 0 0 8px; padding: 6px 10px; border-radius: 6px; background: var(--paper-2); color: var(--zhu); font-size: 13px; }
+.ws-none { color: var(--ink-3); font-size: 13.5px; margin: 0; }
+.ws-src { margin: 8px 0 0; font-size: 12px; color: var(--ink-3); }
+.ws-src a { color: inherit; }
 .info dl { display: grid; grid-template-columns: 5.5em 1fr; gap: 5px 10px; margin: 0; }
 .info dt { color: var(--ink-3); }
 .info dd { margin: 0; word-break: break-all; }
 .info .ord { font: 17px var(--song); letter-spacing: 1px; }
 .info a.ch { font: 21px var(--song); color: var(--ink); text-decoration: none; padding: 0 3px; border-radius: 3px; }
 .info a.ch:hover { background: var(--dian-bg); color: var(--dian); }
+.info .fix { color: var(--zhu); }
+.info .fixn { color: var(--ink-3); font-size: 12.5px; line-height: 1.6; }
 .info .pua { color: var(--ink-3); font-size: 12px; cursor: help; }
 .glyphs { display: flex; flex-wrap: wrap; gap: 8px; }
 .glyphs figure { margin: 0; text-align: center; font-size: 11.5px; color: var(--ink-3); }

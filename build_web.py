@@ -40,8 +40,21 @@ START_FIX = {'龜': 1537}
 # character, code, GBK and Big5. 0420.160 is the 正字通 譌 form 扌+日, encoded from this very
 # position as U+22A8F (G source GKX-0420.16); 0420.170 is 抇 U+6287 扌+曰 (戶骨切). Unihan
 # kKangXi, 漢語大字典 and 大漢和辭典 all agree.
-CODE_SWAP = [(10268, 10269)]
+CODE_SWAP = [(10268, 10269), (12134, 12557)]
 CODE_FIELDS = ('char', 'ucode', 'gbkcode', 'big5')
+CODE_NOTES = {
+    10268: '光盘码位与 0420.170 互换：此为〔正字通〕所说抇之讹字（扌日），即 U+22A8F（G 源 GKX-0420.16）',
+    10269: '光盘码位与 0420.160 互换：此为正字抇 U+6287（扌曰，戶骨切）',
+    12134: '光盘码位与 0502.080 互换：此在日部，为 㫚 U+3ADA（Unicode 归日部；Unihan kKangXi 0492.020）',
+    12557: '光盘码位与 0492.020 互换：此在曰部，为 曶 U+66F6（Unicode 归曰部；Unihan kKangXi 0502.080）',
+}
+# 12134/12557: the disc puts 曶 (曰部) on the 日部 page and 㫚 (日部) on the 曰部 page
+
+# the rest of the corrections to the disc's headword list, with the evidence for each:
+# headwords the disc lacks (added), real headwords it files as virtual ones elsewhere (moved),
+# and a mistyped position (kxi_fix). Position numbers count the 古文 forms inside an entry too,
+# so a gap the 古文 forms of the entry before it do not explain points at a missing entry.
+FIXES = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'data', 'disc_fixes.json')
 
 # standard stroke count of each of the 214 Kangxi radicals (first radical number of each stroke group)
 _RAD_GROUPS = [1, 7, 30, 61, 95, 118, 147, 167, 176, 187, 195, 201, 205, 209, 211, 212, 214]
@@ -84,6 +97,24 @@ def build_data():
     for a, b in CODE_SWAP:
         for k in CODE_FIELDS:
             by_id[a][k], by_id[b][k] = by_id[b][k], by_id[a][k]
+    fix = {i: ('code', n) for i, n in CODE_NOTES.items()}
+    with open(FIXES, encoding='utf-8') as f:
+        fixes = json.load(f)
+    for m in fixes['moved']:
+        r = by_id[m['id']]
+        r.update(kxi=m['kxi'], rad=m['rad'], sc=str(m['sc']), tsc=str(m['tsc']))
+        fix[m['id']] = ('move', m['basis'])
+    for m in fixes['kxi_fix']:
+        by_id[m['id']]['kxi'] = m['kxi']
+        fix[m['id']] = ('kxi', '光盘位置号作 %s；%s' % (m['disc_kxi'], m['basis']))
+    for a in fixes['added']:
+        p = (a['py'].split() + [''] * 4)[:4]
+        rows.append({'char': a['ch'], 'Main_idx': str(a['id']), 'ucode': '', 'gbkcode': '', 'big5': '',
+                     'kxi': a['kxi'], 'rad': a['rad'], 'sc': str(a['sc']), 'tsc': str(a['tsc']),
+                     'torder': '', 'torder_o': '', 'rad_new': '', 'strok_new': '', 'tstrk_new': '',
+                     'p1': p[0], 'p2': p[1], 'p3': p[2], 'p4': p[3],
+                     'p1_o': '', 'p2_o': '', 'p3_o': '', 'p4_o': ''})
+        fix[a['id']] = ('add', a['basis'])
     has_entry = set(int(f[:-4]) for f in os.listdir(os.path.join(SRC, 'entries/clean')))
     has_glyph = set(int(f[:5]) for f in os.listdir(os.path.join(SRC, 'glyphs')) if f.endswith('_old.tif'))
 
@@ -93,7 +124,7 @@ def build_data():
     rad_pages = collections.defaultdict(list)
 
     cols = ['id', 'ch', 'uc', 'kxi', 'rad', 'sc', 'tsc', 'ord', 'ordo', 'py', 'zy',
-            'gbk', 'big5', 'radn', 'scn', 'tscn', 'img', 'gly']
+            'gbk', 'big5', 'radn', 'scn', 'tscn', 'img', 'gly', 'fix', 'fixn']
     data = []
     for r in rows:
         rid = int(r['Main_idx'])
@@ -107,14 +138,15 @@ def build_data():
         ch = r['char']
         if not ch and r['ucode'].startswith('2-'):
             # the disc predates CJK Ext B and leaves those characters uncoded; its code 2-XXXX
-            # is U+2XXXX (checked against Unihan kKangXi: after CODE_SWAP, 18,485 of 18,486
-            # positions agree; the disc gives 𦁟 U+2605F 0929.290, Unihan 0929.190)
+            # is U+2XXXX (checked against Unihan kKangXi: after CODE_SWAP and the 𦁟 position
+            # fix in disc_fixes.json, all 18,486 positions agree)
             ch = chr(0x20000 + int(r['ucode'][2:], 16))
         py = ' '.join(x for x in (r['p1'], r['p2'], r['p3'], r['p4']) if x)
         zy = ' '.join(x for x in (r['p1_o'], r['p2_o'], r['p3_o'], r['p4_o']) if x)
         data.append([rid, ch, r['ucode'], r['kxi'], ri, sc, tsc, r['torder'], r['torder_o'],
                      py, zy, r['gbkcode'], r['big5'], r['rad_new'], int(r['strok_new'] or 0),
-                     int(r['tstrk_new'] or 0), 1 if rid in has_entry else 0, 1 if rid in has_glyph else 0])
+                     int(r['tstrk_new'] or 0), 1 if rid in has_entry else 0, 1 if rid in has_glyph else 0,
+                     *fix.get(rid, ('', ''))])
     # sort in book order (page.position)
     data.sort(key=lambda d: (d[3], d[0]))
 

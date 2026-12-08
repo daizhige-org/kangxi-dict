@@ -14,8 +14,8 @@ const RES_STEP = 200;
 
 const S = {
   recs: [], byId: new Map(), byChar: new Map(), byPage: new Map(), byKxi: new Map(),
-  radicals: [], pages: 0, rel: {}, jp: {}, commons: null, variants: {},
-  view: 'home', cur: null, ctx: null, page: 0, scanPage: 0, scanZoom: false,
+  radicals: [], pages: 0, rel: {}, jp: {}, commons: null, variants: {}, text: new Map(),
+  view: 'home', cur: null, page: 0, scanPage: 0, scanZoom: false,
   results: null, resShown: 0, selRad: -1, firstBody: 75, lastBody: 1631,
   set: { theme: 'auto', size: 1, psrc: 'clean', rel: 'FYO' },
 };
@@ -30,7 +30,9 @@ const isVirtual = r => !r.kxi.endsWith('0');
 const isExtB = r => !!r.ch && r.ch.codePointAt(0) > 0xffff;
 const isPUA = c => { const o = c.codePointAt(0); return o >= 0xe000 && o <= 0xf8ff; };
 const label = r => r.ch || `〔${r.uc}〕`;
-const ucode = r => (/^[02]-/.test(r.uc) ? `U+${r.uc[0] === '2' ? '2' : ''}${r.uc.slice(2)}` : `内码 ${r.uc}`);
+const ucode = r => (r.ch ? `U+${r.ch.codePointAt(0).toString(16).toUpperCase()}` : `内码 ${r.uc}`);
+// corrections to the disc's headword list (build_web.py, data/disc_fixes.json)
+const FIX_NAMES = { add: '光盘未收，据校补入', move: '光盘误作虚位字，已移回原书位置', kxi: '光盘位置号有误，已更正', code: '光盘码位有误，已更正' };
 const radOf = r => S.radicals[r.rad] || { ch: '?', strokes: 0, i: -1 };
 const byBook = (a, b) => a.pos - b.pos;
 
@@ -131,6 +133,44 @@ function radicalAtPage(p) {
   return p >= S.firstBody && p <= S.lastBody ? best : null;
 }
 const pageLabel = p => (p < S.firstBody ? '卷首' : p > S.lastBody ? '附录' : `${radicalAtPage(p)?.ch || ''}部`);
+
+/* ------------------------------------------------- 释义: the Wikisource transcription */
+// wikisource.py aligns zh.wikisource.org 康熙字典 with the disc's headwords and writes one file
+// per radical: {src: [page titles], rev: [revision ids], e: {id: [src index, status, head, text]}}
+function loadText(rad) {
+  if (!S.text.has(rad)) {
+    S.text.set(rad, fetch(`data/text/${String(rad).padStart(3, '0')}.json`)
+      .then(res => (res.ok ? res.json() : null)).catch(() => null));
+  }
+  return S.text.get(rad);
+}
+const TEXT_LABEL = /^(考證|補遺|備考)：/;
+async function showText(r, box) {
+  const f = await loadText(r.rad);
+  if (S.cur !== r) return;
+  const e = f && f.e[r.id];
+  if (!e) {
+    if (f) box.replaceChildren(el('h3', {}, '释义'), el('p', { class: 'ws-none' }, '维基文库整理本中未能对上此条，请看字条图。'));
+    return;
+  }
+  const [si, status, head, text] = e;
+  const title = f.src[si];
+  if (/[\u{20000}-\u{3FFFF}]/u.test(text)) loadJigmo();   // Ext B and later characters in the text
+  const paras = text.split('\n').map(line => {
+    const m = TEXT_LABEL.exec(line);
+    return m ? el('p', { class: 'ws-add' }, el('b', {}, m[1]), line.slice(m[0].length)) : el('p', {}, line);
+  });
+  box.replaceChildren(...[
+    el('h3', {}, '释义', el('small', {}, '维基文库整理本')),
+    status === 'check' ? el('p', { class: 'ws-warn' }, '自动对齐可能有误：文字长短与字条图不相称，请对照字条图。') : null,
+    status === 'noimg' ? el('p', { class: 'ws-warn' }, '光盘无此条字条图，未能核对。') : null,
+    head !== r.ch ? el('p', { class: 'ws-warn' }, `维基文库字头作「${head}」。`) : null,
+    el('div', { class: 'ws-body' }, paras),
+    el('p', { class: 'ws-src' }, '文字录自维基文库 ',
+      el('a', { href: `https://zh.wikisource.org/w/index.php?oldid=${f.rev[si]}`, target: '_blank', rel: 'noopener' }, title),
+      '（CC BY-SA 4.0），标点、用字为整理者所加，与原书不尽相同。'),
+  ].filter(Boolean));
+}
 
 /* ------------------------------------------------- regional glyph forms */
 // The disc's own glyph images stay as they are; 地区字形 adds renderings in present-day fonts.
@@ -280,7 +320,7 @@ function runSearch(q, push = true) {
   S.resShown = 0;
   renderResults();
   if (push) setHash(`q=${encodeURIComponent(q)}`, true);
-  if (list.length === 1) { openChar(list[0], { list, title: S.results.title }); return; }
+  if (list.length === 1) { openChar(list[0]); return; }
   showTab('res');
   openSide(true);
   if (!list.length) toast('没有找到');
@@ -298,12 +338,11 @@ function renderResults() {
   if (!S.resShown) box.replaceChildren();
   box.querySelector('.more')?.remove();
   const end = Math.min(R.list.length, S.resShown + RES_STEP);
-  const ctx = { list: R.list, title: R.title };
   for (const r of R.list.slice(S.resShown, end)) {
     const rad = radOf(r);
     box.append(el('a', {
       class: 'hit' + (isVirtual(r) ? ' virtual' : '') + (S.cur === r ? ' cur' : ''), href: `#c=${r.id}`, 'data-id': r.id,
-      onclick: e => { e.preventDefault(); openChar(r, ctx); },
+      onclick: e => { e.preventDefault(); openChar(r); },
     },
     el('span', { class: 'c' }, charFace(r, 32)),
     el('span', {}, el('span', { class: 'py' }, prettyPy(r.py) || '—'), el('span', { class: 'rs' }, `${rad.ch}部 ${r.sc} 画${isVirtual(r) ? ' · 虚位' : ''}`)),
@@ -347,14 +386,13 @@ function renderRadPane() {
     pane.replaceChildren(el('div', { class: 'rad-head' },
       el('b', {}, rad.ch), el('span', {}, `第 ${rad.i + 1} 部 · ${rad.strokes} 画 · ${rad.recs.length} 字`),
       el('button', { onclick: () => { S.selRad = -1; renderRadPane(); } }, '全部部首')));
-    const ctx = { list: rad.recs, title: `${rad.ch}部` };
     const groups = new Map();
     for (const r of rad.recs) { if (!groups.has(r.sc)) groups.set(r.sc, []); groups.get(r.sc).push(r); }
     for (const k of [...groups.keys()].sort((a, b) => a - b)) {
       pane.append(el('h4', {}, `余 ${k} 画`), el('div', { class: 'chargrid' }, groups.get(k).map(r => el('a', {
         href: `#c=${r.id}`, 'data-id': r.id, class: isVirtual(r) ? 'virtual' : '',
         title: `${label(r)} ${prettyPy(r.py).split(' ')[0] || ''} · 第 ${pageOf(r)} 页${isVirtual(r) ? ' · 虚位字' : ''}`,
-        onclick: e => { e.preventDefault(); openChar(r, ctx); if (sideOverlay()) openSide(false); },
+        onclick: e => { e.preventDefault(); openChar(r); if (sideOverlay()) openSide(false); },
       }, charFace(r, 26)))));
     }
   }
@@ -446,10 +484,8 @@ function renderHome() {
           '“地区字形”用思源宋体（Source Han Serif）与 Jigmo 字体显示，与光盘字形图并列，不替代原图。')))));
 }
 
-function openChar(r, ctx = null, push = true) {
+function openChar(r, push = true) {
   S.cur = r;
-  if (ctx) S.ctx = ctx;
-  else if (!S.ctx || !S.ctx.list.includes(r)) S.ctx = { list: radOf(r).recs, title: `${radOf(r).ch}部` };
   S.scanPage = pageOf(r);
   S.scanZoom = false;
   try { localStorage.setItem('kx.last', r.id); } catch (e) { /* private mode */ }
@@ -460,11 +496,17 @@ function openChar(r, ctx = null, push = true) {
   if (!$('#pane-toc').hidden) renderToc();
   markCur($('#resList'));
 }
+// the next (d = 1) or previous (d = -1) headword in book order, skipping virtual ones
+// (they are not in the book); S.recs is sorted by position
+function bookNeighbour(r, d) {
+  for (let i = r.pos + d; i >= 0 && i < S.recs.length; i += d) if (!isVirtual(S.recs[i])) return S.recs[i];
+  return null;
+}
 function step(d) {
   if (S.view === 'page') return openPage(S.page + d);
-  if (S.view !== 'entry' || !S.ctx) return;
-  const i = S.ctx.list.indexOf(S.cur) + d;
-  if (i >= 0 && i < S.ctx.list.length) openChar(S.ctx.list[i], S.ctx);
+  if (S.view !== 'entry') return;
+  const q = bookNeighbour(S.cur, d);
+  if (q) openChar(q);
 }
 function renderEntry(r) {
   const rad = radOf(r);
@@ -479,14 +521,18 @@ function renderEntry(r) {
   if (r.gbk) add('GBK', r.gbk);
   if (r.big5) add('Big5', r.big5);
   add('康熙页码', el('a', { href: `#p=${pageOf(r)}` }, `第 ${pageOf(r)} 页`), ` · ${r.kxi}`);
+  if (r.fix) add('校正', el('span', { class: 'fix' }, FIX_NAMES[r.fix]), el('br'), el('small', { class: 'fixn' }, r.fixn));
   add('部首', `${rad.ch}部（第 ${r.rad + 1} 部）· 余 ${r.sc} 画 · 共 ${r.tsc} 画`);
   if (r.radn && (r.radn !== rad.ch || r.tscn !== r.tsc)) add('新字形', `${r.radn}部 · 余 ${r.scn} 画 · 共 ${r.tscn} 画`);
   if (r.py) add('拼音', py);
   if (r.zy) add('注音', r.zy);
-  add('笔顺', el('span', { class: 'ord' }, ordStr(r.ord)));
+  if (r.ord) add('笔顺', el('span', { class: 'ord' }, ordStr(r.ord)));
   if (r.ordo && r.ordo !== r.ord) add('笔顺（旧）', el('span', { class: 'ord' }, ordStr(r.ordo)));
 
+  const wstext = el('section', { class: 'wstext' });
+  if (!isVirtual(r)) showText(r, wstext);
   const info = [
+    wstext,
     el('h3', {}, '字形'),
     el('div', { class: 'glyphs' },
       // the character in the reader's own fonts (no web font), then the disc's two glyph images
@@ -522,30 +568,34 @@ function renderEntry(r) {
     const img = el('img', { class: 'ink-img', src: entryUrl(r), alt: `《康熙字典》${label(r)} 字条` });
     img.addEventListener('load', () => img.style.setProperty('--w', img.naturalWidth));
     slip = el('figure', { class: 'slipcard' }, img, el('figcaption', { class: 'cap' }, `第 ${pageOf(r)} 页 · ${r.kxi}（修版）`));
-  } else {
+  } else if (isVirtual(r)) {
     slip = el('div', { class: 'slipcard none' }, '虚位字：原书未收此字，', el('br'),
       `按第 ${pageOf(r)} 页的虚拟位置（${r.kxi}）编入。`);
+  } else {
+    // a headword the book has but the disc lacked or filed as virtual: no entry image
+    slip = el('div', { class: 'slipcard none' }, '光盘无此条字条图像。', el('br'),
+      `原书在第 ${pageOf(r)} 页（${r.kxi}），`, el('a', { href: `#p=${pageOf(r)}` }, '看整页'), '。');
   }
 
-  // neighbours in the current list (radical, search results)
-  const list = S.ctx.list, i = list.indexOf(r);
-  const nb = (q, cls, tag) => q && el('a', { class: cls, href: `#c=${q.id}`, onclick: e => { e.preventDefault(); openChar(q, S.ctx); } },
+  // neighbours in book order, whichever list the headword was opened from
+  const nb = (q, cls, tag) => q && el('a', { class: cls, href: `#c=${q.id}`, onclick: e => { e.preventDefault(); openChar(q); } },
     el('small', {}, tag), el('b', {}, charFace(q, 26)), ' ', el('small', {}, `${radOf(q).ch}部 ${q.sc} 画 · 第 ${pageOf(q)} 页`));
 
   $('#main').replaceChildren(el('article', { class: 'entry' },
     el('header', { class: 'e-head' },
       el('h1', {}, r.ch && !isExtB(r) ? r.ch : charFace(r, 52)),
       el('div', { class: 'sum' }, el('b', {}, py || '—'), `${rad.ch}部 · 余 ${r.sc} 画 · 共 ${r.tsc} 画 · 第 ${pageOf(r)} 页`,
-        isVirtual(r) ? el('span', { class: 'vt' }, '虚位') : null,
-        el('br'), el('small', {}, `${S.ctx.title}　${i + 1} / ${list.length}`)),
+        isVirtual(r) ? el('span', { class: 'vt' }, '虚位') : null),
       el('div', { class: 'tools' },
         r.img ? el('button', { class: 'btn', onclick: copyImage, title: '复制字条图像' }, '复制字条') : null,
         r.ch ? el('button', { class: 'btn', onclick: () => copyText(r.ch), title: '复制这个字' }, '复制字') : null,
         el('a', { class: 'btn', href: `#p=${pageOf(r)}`, title: '在正文中看整页' }, '整页'))),
+    el('nav', { class: 'pagestrip', 'aria-label': '本页字头' },
+      el('a', { class: 'pg', href: `#p=${pageOf(r)}`, title: '看整页（P）' }, `第 ${pageOf(r)} 页`), pageChars(pageOf(r))),
     el('div', { class: 'e-body' }, slip, el('div', { class: 'info' }, info)),
     el('nav', { class: 'e-foot' },
-      nb(list[i + 1], 'next', '下一字 ←'),
-      nb(list[i - 1], 'prev', '→ 上一字'))));
+      nb(bookNeighbour(r, 1), 'next', '下一字 ←'),
+      nb(bookNeighbour(r, -1), 'prev', '→ 上一字'))));
 }
 async function copyImage() {
   const img = $('.slipcard img');
@@ -559,6 +609,14 @@ async function copyText(t) {
   try { await navigator.clipboard.writeText(t); toast(`已复制「${t}」`); } catch (e) { toast('无法复制'); }
 }
 
+// the headwords printed on page p (no virtual ones), as chips; the current one marked
+function pageChars(p) {
+  const recs = (S.byPage.get(p) || []).filter(r => !isVirtual(r));
+  return recs.length ? el('div', { class: 'pagechars' }, recs.map(r => el('a', {
+    href: `#c=${r.id}`, title: `${label(r)} ${r.kxi}`, class: S.cur === r ? 'cur' : '',
+    onclick: e => { e.preventDefault(); openChar(r); },
+  }, charFace(r, 22)))) : null;
+}
 function openPage(p, push = true) {
   p = Math.max(1, Math.min(S.pages, p | 0));
   S.page = p;
@@ -570,15 +628,11 @@ function openPage(p, push = true) {
   loadPage(img, box, p, true, n => note.replaceChildren('图像：', n));
   box.append(img);
   img.addEventListener('click', () => box.classList.toggle('zoom'));
-  const recs = (S.byPage.get(p) || []).filter(r => !isVirtual(r));
   const nav = (q, t) => el('button', { class: 'btn', disabled: q < 1 || q > S.pages, onclick: () => openPage(q) }, t);
   $('#main').replaceChildren(el('section', { class: 'pageview' },
     el('header', { class: 'pv-head' }, el('h1', {}, `第 ${p} 页`), el('span', {}, pageLabel(p)), el('span', { class: 'sp' }),
       nav(p + 1, '‹ 下一页'), nav(p - 1, '上一页 ›'), note),
-    recs.length ? el('div', { class: 'pagechars' }, recs.map(r => el('a', {
-      href: `#c=${r.id}`, title: `${label(r)} ${r.kxi}`, class: S.cur === r ? 'cur' : '',
-      onclick: e => { e.preventDefault(); openChar(r, { list: recs, title: `第 ${p} 页` }); },
-    }, charFace(r, 22)))) : null,
+    pageChars(p),
     box,
     el('nav', { class: 'pv-nav' }, nav(p + 1, '‹ 下一页'), nav(p - 1, '上一页 ›'))));
   if (push) setHash(`p=${p}`);
@@ -609,11 +663,8 @@ function renderScan() {
     img.dataset.key = key;
     loadPage(img, box, p, S.scanZoom, n => $('#scan-links').replaceChildren(n, el('a', { href: `#p=${p}` }, '在正文看整页')));
   }
-  const recs = (S.byPage.get(p) || []).filter(r => !isVirtual(r));
-  $('#scan-meta').replaceChildren(...(recs.length ? [el('div', { class: 'lab' }, '本页字头'), el('div', { class: 'pagechars' }, recs.map(r => el('a', {
-    href: `#c=${r.id}`, title: `${label(r)} ${r.kxi}`, class: S.cur === r ? 'cur' : '',
-    onclick: e => { e.preventDefault(); openChar(r, { list: recs, title: `第 ${p} 页` }); },
-  }, charFace(r, 22))))] : []));
+  const chips = pageChars(p);
+  $('#scan-meta').replaceChildren(...(chips ? [el('div', { class: 'lab' }, '本页字头'), chips] : []));
 }
 
 /* ------------------------------------------------------------ routing */
@@ -627,14 +678,14 @@ function setHash(h, replace = false) {
 function route() {
   if (hashLock) { hashLock = false; return; }
   const h = new URLSearchParams(location.hash.slice(1));
-  if (h.has('c')) { const r = S.byId.get(+h.get('c')); if (r) return openChar(r, null, false); }
+  if (h.has('c')) { const r = S.byId.get(+h.get('c')); if (r) return openChar(r, false); }
   if (h.has('p')) return openPage(+h.get('p'), false);
   if (h.has('q')) { $('#q').value = h.get('q'); runSearch(h.get('q'), false); if (S.view === 'home') renderHome(); return; }
   if (h.has('r')) {
     S.selRad = Math.max(0, Math.min(213, +h.get('r')));
     showTab('rad'); openSide(true);
     const rad = S.radicals[S.selRad];
-    if (rad.recs.length) return openChar(rad.recs.find(r => !isVirtual(r)) || rad.recs[0], { list: rad.recs, title: `${rad.ch}部` }, false);
+    if (rad.recs.length) return openChar(rad.recs.find(r => !isVirtual(r)) || rad.recs[0], false);
   }
   renderHome();
 }
@@ -711,6 +762,7 @@ function wire() {
     if (e.key === '/') { e.preventDefault(); q.focus(); }
     else if (e.key === 't' || e.key === 'T') openSide(!document.body.classList.contains('side-open'));
     else if ((e.key === 'i' || e.key === 'I') && S.view === 'entry') $('#btn-scan').click();
+    else if ((e.key === 'p' || e.key === 'P') && S.view === 'entry') openPage(pageOf(S.cur));
     else if (e.key === 'ArrowLeft') { e.preventDefault(); step(1); }
     else if (e.key === 'ArrowRight') { e.preventDefault(); step(-1); }
   });
