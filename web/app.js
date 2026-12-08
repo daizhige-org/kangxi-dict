@@ -158,8 +158,18 @@ async function showText(r, box) {
   if (/[\u{20000}-\u{3FFFF}]/u.test(text)) loadJigmo();   // Ext B and later characters in the text
   const paras = text.split('\n').map(line => {
     const m = TEXT_LABEL.exec(line);
-    return m ? el('p', { class: 'ws-add' }, el('b', {}, m[1]), line.slice(m[0].length)) : el('p', {}, line);
-  });
+    if (m) return el('p', { class: 'ws-add' }, el('b', {}, m[1]), line.slice(m[0].length));
+    // 〔古文〕 forms: the print sets the label small and the forms at headword size
+    // and the entry goes on on the next line
+    const parts = line.split(/〔古文〕((?:〈[^〉]+〉|[^《〔（〈。，、；：\s])+)/u);
+    const gw = s => el('span', { class: 'gw' }, el('small', {}, '古文'), el('span', {}, s));
+    if (parts.length > 1 && parts[0] === '') {
+      const rest = parts.slice(2);
+      return [el('p', { class: 'ws-gw' }, gw(parts[1])),
+              rest.join('') ? el('p', {}, ...rest.map((s, i) => i % 2 ? gw(s) : s)) : null];
+    }
+    return el('p', {}, ...parts.map((s, i) => i % 2 ? gw(s) : s));
+  }).flat().filter(Boolean);
   box.replaceChildren(...[
     el('h3', {}, '释义', el('small', {}, '维基文库整理本')),
     status === 'check' ? el('p', { class: 'ws-warn' }, '自动对齐可能有误：文字长短与字条图不相称，请对照字条图。') : null,

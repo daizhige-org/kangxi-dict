@@ -93,7 +93,8 @@ NOT_HEAD = ('考證', '補遺', '備考')
 
 
 def entries(pages):
-    """(radical, strokes, order, char, title, wikitext) in page order"""
+    """(radical, strokes, order, char, title, wikitext, mark) in page order; mark is a prefix
+    the heading carries (（增）)"""
     out = []
     for title, page in pages.items():
         parts = title.split('/')
@@ -106,8 +107,11 @@ def entries(pages):
         for line in text.split('\n'):
             m = HEAD.match(line)
             h = m and (m.group(1) or m.group(2))
+            mark = ''
+            if h and re.fullmatch(r'（增）\S', h):        # 一部/二畫 ==（增）𠀃==
+                mark, h = h[:-1], h[-1]
             if h and h not in NOT_HEAD and len(h) == 1:
-                cur = [rad, sc, len(out), h, title, m.group(3) or '']
+                cur = [rad, sc, len(out), h, title, m.group(3) or '', mark]
                 out.append(cur)
             elif cur is not None and line.strip():
                 cur[5] += '\n' + line
@@ -126,6 +130,119 @@ def clean(t):
     t = re.sub(r"'{2,}", '', t)
     lines = [re.sub(r'^[:\s]+', '', x).strip() for x in t.split('\n')]
     return '\n'.join(x for x in lines if x)
+
+
+# ---------------------------------------------------------------- one format
+# Wikisource's pages come in two formats: "==字==" headings with the text cut into ":"-indented
+# lines (359 pages; the cuts fall before book titles, mid-sense), and "字：釋義" paragraphs
+# (3,069 pages). unified() writes every entry under a "==字==" heading (an anchor per headword)
+# and normalize() brings its text to the conventions of the book:
+#   the entry in ":" lines: the 古文 forms, then a line per reading or sense (。又) and per ○按;
+#   [[links]] kept as they are;
+#   註/疏/傳/箋 boxed like book titles in the print, so 《註》, never small text ({{*|註：…}});
+#   ○ before 按 (the print's circle; Wikisource also has ◎ and 〇);
+#   𠀤 for 並 in "𠀤某某切 / 𠀤音" (the print's form; a few pages have 𡘋 or 並);
+#   考證 (王引之, not in the entry image): <ref> notes stay where they are; after each entry that has
+#   any, a 【考證】 paragraph with <references/> (the notes of that entry only), followed by the
+#   考證 that Wikisource writes as "考證：" lines;
+#   備考/補遺 (appendices of the book, merged in by Wikisource) as lines of their own;
+#   unencoded characters as 〈部件〉 (some pages write <火果>, which a browser swallows).
+# 〔古文〕 and the forms after it (up to the first book title, bracket or punctuation)
+GUWEN = r'〔古文〕(?:〈[^〉]+〉|[^《〔（〈。，、；：\s])+'
+NOTE = re.compile(r'^(考證|補遺|備考)[：:]\s*(.*)$')
+CJK = r'[㐀-鿿\U00020000-\U0003ffff]'
+
+
+def _small(m):
+    s = m.group(1)
+    k = re.match(r'(註|疏|傳|箋)[：:]\s*', s)
+    return '《%s》%s' % (k.group(1), s[k.end():]) if k else s
+
+
+def normalize(raw):
+    """raw wikitext of one entry (without its heading) -> (body, [(label, text), ...]);
+    <ref> notes and [[links]] stay in place, kept out of the rewriting below"""
+    keep = []    # <ref> notes and [[links]], set aside and put back unchanged
+
+    def hold(m):
+        keep.append(re.sub(r'\s*\n\s*', '', m.group(0)))
+        return '\0%d\0' % (len(keep) - 1)
+    t = re.sub(r'<ref[^>/]*>.*?</ref>', hold, raw, flags=re.S)
+    t = re.sub(r'\[\[[^\]]*\]\]', hold, t)
+    t = re.sub(r'<references\s*/>|</?blockquote>|<pages[^>]*/>', '', t)
+    t = re.sub(r'<([^\sA-Za-z/!>][^<>\s]{0,5})>', r'〈\1〉', t)
+    t = re.sub(r'\{\{PUA\|([^{}]*)\}\}', r'\1', t)
+    t = re.sub(r'\{\{!\|([^|{}]*)(?:\|[^{}]*)?\}\}', r'\1', t)
+    t = re.sub(r'\{\{\*\|([^{}]*)\}\}', _small, t)
+    t = re.sub(r'\{\{\*\|([^{}\n]*)', _small, t)          # left unclosed on a few pages
+    t = re.sub(r'\{\{[^{}]*\}\}', '', t)
+    t = re.sub(r"'{2,}", '', t)
+    body, own = [], []
+    for line in t.split('\n'):
+        line = re.sub(r'^[:\s]+|\s+$', '', line)
+        if not line or re.fullmatch(r'==\s*考證\s*==', line):   # page-level 考證 section heading
+            continue
+        m = NOTE.match(line)
+        if m:
+            own.append((m.group(1), re.sub(r'[ \t]+', '', m.group(2))))
+        else:
+            body.append(line)
+    if not body and own and own[0][0] == '考證' and not re.search('謹|照|改', own[0][1]):
+        body.append(own.pop(0)[1])                            # 踊: the entry itself labelled 考證
+    b = re.sub(r'[ \t　]+', '', ''.join(body))
+    b = re.sub(r'[◎〇](?=《?按)|[◎〇](?=\S)', '○', b)
+    b = re.sub(r'○《按》', '○按', b)
+    b = b.replace('○接', '○按')
+    b = b.replace('𡘋', '𠀤')
+    b = re.sub(r'(?<=》)並(?=\S\S切|音)', '𠀤', b)
+    b = re.sub(r'(?<![《〔㐀-鿿])(註|疏|箋)[：:]', r'《\1》', b)
+    b = re.sub(r'(?<=%s),' % CJK, '，', b)
+    b = re.sub(r'(?<=%s);' % CJK, '；', b)
+    put = lambda x: re.sub('\0(\\d+)\0', lambda m: keep[int(m.group(1))], x)
+    return put(b), [(k, put(v)) for k, v in own]
+
+
+def lines(body):
+    """an entry cut into lines for reading: the 古文 forms; then a line for each 又 that opens a
+    sentence (a new reading or sense: the print sets a space before 又 there, see 凡例 「轉音俱用
+    空格加一又字於上」, though not before every such 又); and one for the ○按 note.
+    <ref> and [[links]] are never cut."""
+    keep = []
+
+    def hold(m):
+        keep.append(m.group(0))
+        return '\0%d\0' % (len(keep) - 1)
+    t = re.sub(r'<ref[^>]*>.*?</ref>|\[\[[^\]]*\]\]', hold, body)
+    t = re.sub(r'^(%s)' % GUWEN, r'\1\n', t)
+    t = re.sub(r'(?<=。)((?:\0\d+\0)*)(?=又)', r'\1\n', t)
+    t = re.sub(r'(?=○按)', '\n', t)
+    return [re.sub('\0(\\d+)\0', lambda m: keep[int(m.group(1))], x) for x in t.split('\n') if x]
+
+
+def unified(ch, raw, mark=''):
+    """one entry in the unified wikitext format: a "==字==" heading (MediaWiki makes it an
+    anchor, 康熙字典/人部/十畫#傀), the entry as ":" lines (see lines()), 備考/補遺 as paragraphs of their
+    own (blank lines: a single newline would run them into the entry when rendered), then
+    【考證】 with the entry's <ref> notes and the 考證 written out as lines"""
+    body, notes = normalize(raw)
+    out = ['==%s%s==\n%s' % (mark, ch, '\n'.join(':' + x for x in lines(body)))]
+    out += ['%s：%s' % n for n in notes if n[0] != '考證']
+    kz = [v for k, v in notes if k == '考證']
+    ref = '<ref' in '\n'.join([body] + [v for _, v in notes])
+    if ref or kz:
+        out.append('【考證】' + ('\n<references/>' if ref else ''))
+        out += kz
+    return '\n\n'.join(out)
+
+
+def unified_page(title, text):
+    """a whole 康熙字典/<部>/<N畫> page in the unified format. What stands before the first
+    heading is kept; the page-level "==考證==" section with its <references/> is dropped, the
+    notes now being listed under each entry."""
+    es = [e for e in entries({title: {'text': text}})]
+    first = re.search(r'^(==[^=\n]+==\s*$|[^\s：:=<>{}\[\]]{1,2}[：:])', text, re.M)
+    head = text[:first.start()].strip() if first else ''
+    return '\n\n'.join(([head] if head else []) + [unified(e[3], e[5], e[6]) for e in es]) + '\n'
 
 
 def hanzi(t):

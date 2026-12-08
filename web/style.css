@@ -294,6 +294,9 @@ main { padding: calc(var(--top) + 26px) 24px 100px; margin-right: var(--scan); o
 .ws-body p { margin: 0 0 .5em; font: 16px/1.9 var(--sys-cjk), "KX Han Serif", "Jigmo", serif; text-align: justify; }
 .ws-body .ws-add { font-size: 14.5px; color: var(--ink-2); padding-left: .8em; border-left: 2px solid var(--rule); }
 .ws-body .ws-add b { color: var(--zhu); font-weight: 600; margin-right: .3em; }
+.ws-body .gw small { font-size: 11.5px; color: var(--zhu); margin-right: .15em; letter-spacing: .05em; }
+.ws-body .gw span { font-size: 1.45em; line-height: 1; vertical-align: -.08em; margin-right: .1em; }
+.ws-body p.ws-gw { margin-bottom: .2em; }
 .ws-warn { margin: 0 0 8px; padding: 6px 10px; border-radius: 6px; background: var(--paper-2); color: var(--zhu); font-size: 13px; }
 .ws-none { color: var(--ink-3); font-size: 13.5px; margin: 0; }
 .ws-src { margin: 8px 0 0; font-size: 12px; color: var(--ink-3); }
