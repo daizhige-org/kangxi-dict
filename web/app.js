@@ -1,58 +1,38 @@
 'use strict';
-/* 康熙字典 网页版 — static front end. Data built by build_web.py. */
+/* 康熙字典 —— 网页前端（数据由 build_web.py、make_fonts.py 生成）
+   界面：顶栏（目录、位置、页码跳转、检索、原书页、设置）、左侧目录抽屉（部首／检索／页目）、
+   正文（首页、字头、整页）、右侧原书页（跟着当前字头）。网址：#c=字头 id、#p=页、#q=检索、#r=部首序 */
 
 const $ = (s, el = document) => el.querySelector(s);
 const $$ = (s, el = document) => [...el.querySelectorAll(s)];
-const PAGE_SIZE = 240;
 const STROKE = { 1: '一', 2: '丨', 3: '丿', 4: '丶', 5: '乛' };
+const STROKE_KEYS = { '一': '1', '丨': '2', '丿': '3', '丶': '4', '乛': '5', '㇀': '1', '亅': '2', '乀': '4', '乙': '5', '𠃍': '5' };
 const REL_NAMES = { F: '简繁', Y: '正异', O: '新旧·中日', G: '古今', T: '通假', E: '正讹' };
 const ZHUYIN = 'ㄅㄆㄇㄈㄉㄊㄋㄌㄍㄎㄏㄐㄑㄒㄓㄔㄕㄖㄗㄘㄙㄧㄨㄩㄚㄛㄜㄝㄞㄟㄠㄡㄢㄣㄤㄥㄦ';
 const ZY_TONES = 'ˊˇˋ˙';
+const RES_STEP = 200;
 
 const S = {
-  recs: [], byId: new Map(), byChar: new Map(), byPage: new Map(), bookPos: new Map(),
-  radicals: [], pages: 0, rel: {}, jp: {},
-  results: { title: '', list: [], page: 0 },
-  cur: null, ctx: null, ctxIdx: -1,
-  page: 75, src: 'clean', psrc: 'clean', czoom: 'fit', pzoom: 'fit', commons: null,
-  rad: -1, seq: '',
+  recs: [], byId: new Map(), byChar: new Map(), byPage: new Map(), byKxi: new Map(),
+  radicals: [], pages: 0, rel: {}, jp: {}, commons: null, variants: {},
+  view: 'home', cur: null, ctx: null, page: 0, scanPage: 0, scanZoom: false,
+  results: null, resShown: 0, selRad: -1, firstBody: 75, lastBody: 1631,
+  set: { theme: 'auto', size: 1, psrc: 'clean', rel: 'FYO' },
 };
 
 /* ------------------------------------------------------------ helpers */
 const pad = (n, w) => String(n).padStart(w, '0');
 const glyphUrl = (r, form = 'old') => `img/glyphs/${pad(r.id, 5)}_${form}.png`;
-const entryUrl = (r, src = S.src) => `img/entries/${src}/${pad(r.id, 5)}.png`;
-const pageUrl = (p, src) => `img/pages/${src}/${pad(p, 4)}.png`;
-const PAGE_W = 1390;  // reference width of a book page (local scans) for zoom levels
-
-/* Wikimedia Commons scan of the same 同文書局 lithograph (see commons_align.py) */
-function commonsPage(p) {
-  const m = S.commons && S.commons.pages[p];
-  if (!m) return null;
-  const f = S.commons.files[m[0] - 1], q = f.path.split('/')[2];
-  const w = S.pzoom === 1 ? 1280 : 960;  // standard thumbnail widths; scans are 1424 px wide
-  return {
-    url: `https://thumb.wikimedia.org/wikipedia/commons/thumb/${f.path}/page${m[1]}-${w}px-${q}.jpg`,
-    file: `https://commons.wikimedia.org/w/index.php?title=File:${q}&page=${m[1]}`,
-    label: `${f.name} 第 ${m[1]} 页`,
-  };
-}
-// load the first source that works: [{url, note}] in order of preference
-function loadImage(img, sources, onUse) {
-  let i = 0;
-  const next = () => {
-    if (i >= sources.length) { img.onerror = null; return; }
-    const s = sources[i++];
-    img.onerror = next;
-    img.src = s.url;
-    onUse(s);
-  };
-  next();
-}
+const entryUrl = r => `img/entries/clean/${pad(r.id, 5)}.png`;
+const localPageUrl = (p, src) => `img/pages/${src}/${pad(p, 4)}.png`;
 const pageOf = r => parseInt(r.kxi.slice(0, 4), 10);
 const isVirtual = r => !r.kxi.endsWith('0');
 const isExtB = r => !!r.ch && r.ch.codePointAt(0) > 0xffff;
+const isPUA = c => { const o = c.codePointAt(0); return o >= 0xe000 && o <= 0xf8ff; };
 const label = r => r.ch || `〔${r.uc}〕`;
+const ucode = r => (/^[02]-/.test(r.uc) ? `U+${r.uc[0] === '2' ? '2' : ''}${r.uc.slice(2)}` : `内码 ${r.uc}`);
+const radOf = r => S.radicals[r.rad] || { ch: '?', strokes: 0, i: -1 };
+const byBook = (a, b) => a.pos - b.pos;
 
 function el(tag, attrs = {}, ...kids) {
   const e = document.createElement(tag);
@@ -64,13 +44,24 @@ function el(tag, attrs = {}, ...kids) {
   for (const k of kids.flat()) if (k !== null && k !== undefined && k !== false) e.append(k instanceof Node ? k : String(k));
   return e;
 }
+// the character as text, or (Ext B and uncoded headwords, which system fonts rarely have) the disc's glyph image
+function charFace(r, size) {
+  if (r.ch && !isExtB(r)) return r.ch;
+  if (r.gly) return el('img', { class: 'ink-img', src: glyphUrl(r), alt: label(r), width: size, height: size, loading: 'lazy' });
+  return label(r);
+}
+let toastTimer;
+function toast(t) {
+  const n = $('#toast');
+  n.textContent = t; n.classList.add('on');
+  clearTimeout(toastTimer); toastTimer = setTimeout(() => n.classList.remove('on'), 2200);
+}
 
 const TONE_MARK = { a: 'āáǎà', e: 'ēéěè', i: 'īíǐì', o: 'ōóǒò', u: 'ūúǔù', 'ü': 'ǖǘǚǜ' };
 function prettySyl(s) {
   const m = /^([A-Z]+)([1-5]?)$/.exec(s);
   if (!m) return s.toLowerCase();
-  let w = m[1].toLowerCase().replace(/v/g, 'ü');
-  const t = +m[2];
+  const w = m[1].toLowerCase().replace(/v/g, 'ü'), t = +m[2];
   if (!t || t === 5) return w;
   let idx = w.search(/[ae]/);
   if (idx < 0) idx = w.indexOf('ou');
@@ -81,13 +72,71 @@ function prettySyl(s) {
 const prettyPy = py => py.split(' ').filter(Boolean).map(tok => (tok.match(/[A-Z]+[1-5]?/g) || [tok]).map(prettySyl).join('')).join(' ');
 const ordStr = o => [...o].map(c => STROKE[c] || c).join('');
 
-function setStatus(t) { $('#status').textContent = t; }
+/* ------------------------------------------------------------ settings */
+function loadSettings() {
+  try { Object.assign(S.set, JSON.parse(localStorage.getItem('kx.settings') || '{}')); } catch (e) { /* defaults */ }
+}
+function saveSettings() { try { localStorage.setItem('kx.settings', JSON.stringify(S.set)); } catch (e) { /* private mode */ } }
+function applySettings() {
+  const root = document.documentElement;
+  if (S.set.theme === 'auto') delete root.dataset.theme; else root.dataset.theme = S.set.theme;
+  root.style.setProperty('--entry', S.set.size);
+  const press = (sel, attr, v) => $$(sel).forEach(b => b.setAttribute('aria-pressed', String(b.dataset[attr] === String(v))));
+  press('#theme-ctl button', 'theme', S.set.theme);
+  press('#size-ctl button', 'size', S.set.size);
+  press('#psrc-ctl button', 'psrc', S.set.psrc);
+  $$('#rel-opts input').forEach(i => { i.checked = S.set.rel.includes(i.value); });
+}
+
+/* ------------------------------------------------- page images (Commons or local) */
+// Commons holds the same 同文書局 lithograph (commons_align.py maps 1603 of the 1683 pages);
+// the other 80 pages are local, cleaned or raw
+function commonsPage(p, w) {
+  const m = S.commons && S.commons.pages[p];
+  if (!m) return null;
+  const f = S.commons.files[m[0] - 1], q = f.path.split('/')[2];
+  return {
+    url: `https://thumb.wikimedia.org/wikipedia/commons/thumb/${f.path}/page${m[1]}-${w}px-${q}.jpg`,
+    file: `https://commons.wikimedia.org/w/index.php?title=File:${q}&page=${m[1]}`,
+    label: `${f.name} 第 ${m[1]} 页`,
+  };
+}
+function pageSources(p, big) {
+  const cm = commonsPage(p, big ? 1280 : 960);
+  if (cm) return [
+    { url: cm.url, note: () => el('span', {}, 'Wikimedia Commons ', el('a', { href: cm.file, target: '_blank', rel: 'noopener' }, cm.label), '（公有领域）') },
+    { url: localPageUrl(p, 'clean'), note: () => '本地扫描（Commons 载入失败）' },
+  ];
+  return [{ url: localPageUrl(p, S.set.psrc), note: () => `本地扫描（${S.set.psrc === 'raw' ? '原扫描' : '修版'}；Commons 无此页）` }];
+}
+// load the first source that works into img; box gets a spinner while loading
+function loadPage(img, box, p, big, onNote) {
+  const sources = pageSources(p, big);
+  let i = 0;
+  box.classList.add('loading');
+  img.onload = () => box.classList.remove('loading');
+  const next = () => {
+    if (i >= sources.length) { img.onerror = null; box.classList.remove('loading'); onNote('图像载入失败'); return; }
+    const s = sources[i++];
+    img.onerror = next;
+    img.src = s.url;
+    onNote(s.note());
+  };
+  next();
+  img.alt = `《康熙字典》第 ${p} 页`;
+}
+function radicalAtPage(p) {
+  let best = null;
+  for (const r of S.radicals) if (r.start <= p) best = r;
+  return p >= S.firstBody && p <= S.lastBody ? best : null;
+}
+const pageLabel = p => (p < S.firstBody ? '卷首' : p > S.lastBody ? '附录' : `${radicalAtPage(p)?.ch || ''}部`);
 
 /* ------------------------------------------------- regional glyph forms */
-// The disc's own glyph images stay as they are; this adds renderings of the character in
-// present-day fonts. BMP headwords: Source Han Serif subset (fonts/fonts.css, family
-// "KX Han Serif") whose locl feature picks the regional form from the lang attribute, as
-// opencc.js.org/glyphs does; regions sharing a form are merged (data/variants.json).
+// The disc's own glyph images stay as they are; 地区字形 adds renderings in present-day fonts.
+// BMP headwords: Source Han Serif subset (fonts/fonts.css, family "KX Han Serif") whose locl
+// feature picks the regional form from the lang attribute, as opencc.js.org/glyphs does;
+// regions sharing a form are merged (data/variants.json).
 // Ext B headwords: Jigmo, Jigmo SC and Jigmo TC from the jigmo-webfonts CDN.
 const REGIONS = { S: ['zh-Hans', '简'], T: ['zh-Hant', '繁'], H: ['zh-HK', '港'], J: ['ja', '日'], K: ['ko', '韩'] };
 const JIGMO_CDN = 'https://jigmo.digitalhumanities.dev/';
@@ -99,16 +148,32 @@ function loadJigmo() {
   for (const f of ['jigmo.css', 'jigmo-sc.css', 'jigmo-tc.css'])
     document.head.append(el('link', { rel: 'stylesheet', href: JIGMO_CDN + f }));
 }
+// Code points whose representative glyphs Unicode 18.0 corrected (IRG N2853, N2855; L2/26-099 §17):
+// U+6287 抇 is 扌+曰 and U+22A8F 𢪏 is 扌+日, but fonts made from the Unicode 17 and earlier charts
+// draw some regions the other way round. Show only the fonts that draw the code point's own form,
+// say which were left out; never borrow another code point's glyph.
+const STALE_GLYPHS = {
+  '抇': { keep: ['H'], form: '曰', bad: '思源宋体简、繁、日、韩' },
+  '𢪏': { keep: ['Jigmo', 'Jigmo SC'], form: '日', bad: 'Jigmo TC' },
+};
+const staleNote = (ch, what) => `Unicode 18.0 更正了此字字形：右旁从${STALE_GLYPHS[ch].form}。${what}`;
 function regionalForms(r) {
   const fig = (attrs, cap) => el('figure', {}, el('span', { class: 'modern', ...attrs }, r.ch), el('figcaption', {}, cap));
+  const fix = STALE_GLYPHS[r.ch];
   if (isExtB(r)) {
     loadJigmo();
-    return el('div', { class: 'glyphs regional' },
-      ...['Jigmo', 'Jigmo SC', 'Jigmo TC'].map(f => fig({ style: `font-family:"${f}"` }, f)),
-      el('p', { class: 'src' }, 'Jigmo 字体（CC0），经 jigmo-webfonts CDN 加载'));
+    return el('div', { class: 'glyphs' },
+      ...['Jigmo', 'Jigmo SC', 'Jigmo TC'].filter(f => !fix || fix.keep.includes(f)).map(f => fig({ style: `font-family:"${f}"` }, f)),
+      el('p', { class: 'src' }, 'Jigmo 字体（CC0），经 jigmo-webfonts CDN 加载',
+        fix ? el('br') : null, fix ? staleNote(r.ch, `${fix.bad} 仍按旧字表画作另一形，未列出。`) : null));
+  }
+  if (fix) {
+    return el('div', { class: 'glyphs' },
+      ...fix.keep.map(k => fig({ lang: REGIONS[k][0] }, REGIONS[k][1])),
+      el('p', { class: 'src' }, '思源宋体（Source Han Serif）', el('br'), staleNote(r.ch, `${fix.bad}字形仍按旧字表，未列出。`)));
   }
   const groups = (S.variants[r.ch] || 'STHJK').split('|');
-  return el('div', { class: 'glyphs regional' },
+  return el('div', { class: 'glyphs' },
     ...groups.map(g => fig({ lang: REGIONS[g[0]][0] }, [...g].map(k => REGIONS[k][1]).join('·'))),
     el('p', { class: 'src' }, groups.length > 1 ? '思源宋体（Source Han Serif）各地区字形' : '思源宋体：各地区字形相同'));
 }
@@ -134,66 +199,20 @@ async function load() {
   });
   for (const r of S.recs) {
     S.byId.set(r.id, r);
+    S.byKxi.set(r.kxi, r);
     if (r.ch) { if (!S.byChar.has(r.ch)) S.byChar.set(r.ch, []); S.byChar.get(r.ch).push(r); }
     const p = pageOf(r);
     if (!S.byPage.has(p)) S.byPage.set(p, []);
     S.byPage.get(p).push(r);
   }
-  S.radicals = meta.radicals.map(([ch, strokes, start], i) => ({ ch, strokes, start, i }));
+  S.radicals = meta.radicals.map(([ch, strokes, start], i) => ({ ch, strokes, start, i, recs: [] }));
+  for (const r of S.recs) S.radicals[r.rad]?.recs.push(r);
   S.pages = meta.pages; S.rel = meta.relations; S.jp = meta.japanese;
-  setStatus(`共 ${S.recs.length.toLocaleString()} 字头 · ${S.pages} 页`);
+  S.firstBody = S.radicals[0].start;
+  S.lastBody = Math.max(...S.recs.map(pageOf));
 }
 
-/* ------------------------------------------------------------ views & modes */
-function showMode(m) {
-  $$('.modes button').forEach(b => b.classList.toggle('on', b.dataset.mode === m));
-  $$('.panel').forEach(p => { p.hidden = p.id !== 'panel-' + m; });
-  const f = { input: '#q-input', sound: '#q-sound' }[m];
-  if (f) $(f).focus();
-}
-function showView(v) {
-  $$('.views button').forEach(b => b.classList.toggle('on', b.dataset.view === v));
-  $$('.view').forEach(s => { s.hidden = s.id !== 'v-' + v; });
-  S.view = v;
-}
-
-/* ------------------------------------------------------------ results */
-function setResults(title, list) {
-  S.results = { title, list, page: 0 };
-  if (list.length === 1) { openChar(list[0], list, 0); renderResults(); return; }
-  renderResults();
-  showView('results');
-}
-function renderResults() {
-  const { title, list, page } = S.results;
-  $('#res-title').textContent = list.length ? `${title} · ${list.length} 字` : `${title} · 无结果`;
-  const grid = $('#res-grid');
-  grid.replaceChildren();
-  const start = page * PAGE_SIZE, slice = list.slice(start, start + PAGE_SIZE);
-  const frag = document.createDocumentFragment();
-  slice.forEach((r, k) => {
-    frag.append(el('button', {
-      class: 'cell' + (isVirtual(r) ? ' virtual' : ''), title: `${label(r)}  ${r.uc}  第${pageOf(r)}页`,
-      onclick: () => openChar(r, list, start + k),
-    },
-    r.gly ? el('img', { src: glyphUrl(r), alt: r.ch || r.uc, loading: 'lazy', width: 56, height: 56 }) : el('span', { class: 'uni' }, label(r)),
-    el('span', { class: 'py' }, prettyPy(r.py).split(' ')[0] || ' '),
-    el('span', { class: 'pg' }, r.kxi)));
-  });
-  grid.append(frag);
-  const pg = $('#res-pager');
-  pg.replaceChildren();
-  const n = Math.ceil(list.length / PAGE_SIZE);
-  if (n > 1) {
-    const go = p => { S.results.page = p; renderResults(); window.scrollTo(0, 0); };
-    pg.append(el('button', { disabled: page === 0, onclick: () => go(page - 1) }, '‹ 上一屏'),
-      el('span', {}, `${page + 1} / ${n}`),
-      el('button', { disabled: page >= n - 1, onclick: () => go(page + 1) }, '下一屏 ›'));
-  }
-}
-const byBook = (a, b) => a.pos - b.pos;
-
-/* ------------------------------------------------------------ input search */
+/* ------------------------------------------------------------ search */
 function parseRel(s) {
   const out = [];
   if (!s) return out;
@@ -201,368 +220,516 @@ function parseRel(s) {
   for (let i = 0; i + 1 < cs.length; i += 2) out.push([cs[i], cs[i + 1]]);
   return out;
 }
-function searchInput(q) {
-  q = q.trim();
-  if (!q) return;
-  let chars = [];
-  const um = q.match(/^(?:U\+|u\+|0x)?([0-9A-Fa-f]{4,5})$/);
-  if (um && /^(U\+|u\+|0x)/.test(q)) chars = [String.fromCodePoint(parseInt(um[1], 16))];
-  else chars = [...q].filter(c => /\S/.test(c));
-  const types = new Set($$('#rel-opts input:checked').map(i => i.value));
-  const seen = new Set(), list = [];
-  const add = (c, via) => {
-    for (const r of S.byChar.get(c) || []) if (!seen.has(r.id)) { seen.add(r.id); list.push(r); }
-  };
-  for (const c of chars) {
-    add(c);
-    for (const [t, d] of parseRel(S.rel[c])) if (types.has(t)) add(d);
-  }
-  setResults(`输入「${q}」`, list);
-}
-
-/* ------------------------------------------------------------ radical search */
-function buildRadicals() {
-  const grid = $('#rad-grid');
-  let last = 0;
-  for (const r of S.radicals) {
-    if (r.strokes !== last) { grid.append(el('span', { class: 'sn' }, r.strokes + '画')); last = r.strokes; }
-    grid.append(el('button', { 'data-r': r.i, title: `第${r.i + 1}部 ${r.ch}部（${r.strokes}画）`, onclick: () => pickRadical(r.i) }, r.ch));
-  }
-}
-function pickRadical(i) {
-  S.rad = i;
-  $$('#rad-grid button').forEach(b => b.classList.toggle('on', +b.dataset.r === i));
-  const recs = S.recs.filter(r => r.rad === i);
-  const cnt = new Map();
-  for (const r of recs) cnt.set(r.sc, (cnt.get(r.sc) || 0) + 1);
-  const rest = $('#rad-rest');
-  rest.hidden = false;
-  rest.replaceChildren(el('span', { class: 'lbl' }, `${S.radicals[i].ch}部 余笔画`));
-  const pick = (k, btn) => {
-    $$('#rad-rest button').forEach(b => b.classList.toggle('on', b === btn));
-    const list = recs.filter(r => k === null || r.sc === k).sort(byBook);
-    setResults(`${S.radicals[i].ch}部${k === null ? '' : ' ' + k + '画'}`, list);
-  };
-  const all = el('button', { onclick: e => pick(null, e.currentTarget) }, '全部', el('small', {}, recs.length));
-  rest.append(all);
-  for (const k of [...cnt.keys()].sort((a, b) => a - b)) {
-    rest.append(el('button', { onclick: e => pick(k, e.currentTarget) }, `${k}画`, el('small', {}, cnt.get(k))));
-  }
-  pick(null, all);
-}
-function searchTotal(n) {
-  const list = S.recs.filter(r => r.tsc === n).sort((a, b) => a.rad - b.rad || a.sc - b.sc || a.pos - b.pos);
-  setResults(`总笔画 ${n}`, list);
-}
-
-/* ------------------------------------------------------------ stroke search */
-function renderSeq() { $('#seq').textContent = ordStr(S.seq) || ' '; }
-function searchStroke() {
-  const q = S.seq;
-  if (!q) return;
-  const list = S.recs.filter(r => r.ord.startsWith(q) || (r.ordo && r.ordo !== r.ord && r.ordo.startsWith(q)))
-    .sort((a, b) => a.tsc - b.tsc || a.pos - b.pos);
-  setResults(`笔顺「${ordStr(q)}」`, list);
-}
-
-/* ------------------------------------------------------------ sound search */
 function normPinyin(q) {
-  // returns {base, tone} ; accepts zhong1 / zhōng / lv / lü / lu:
+  // {base, tone}: accepts zhong / zhong1 / zhōng / lv / lü / lu:
   let s = q.trim().toLowerCase().normalize('NFD');
   let tone = 0;
-  const marks = { '̄': 1, '́': 2, '̌': 3, '̀': 4 };
-  s = s.replace(/[̄́̌̀]/g, m => { tone = marks[m]; return ''; });
-  s = s.replace(/ü|u:|ü/g, 'v').normalize('NFC').replace(/ü/g, 'v');
+  const marks = { '\u0304': 1, '\u0301': 2, '\u030c': 3, '\u0300': 4 };
+  s = s.replace(/[\u0304\u0301\u030c\u0300]/g, m => { tone = marks[m]; return ''; });
+  s = s.normalize('NFC').replace(/ü|u:/g, 'v');
   const m = s.match(/^([a-z]+)([1-5])?$/);
-  if (!m) return null;
-  return { base: m[1].toUpperCase(), tone: m[2] ? +m[2] : tone };
+  return m ? { base: m[1].toUpperCase(), tone: m[2] ? +m[2] : tone } : null;
 }
-function searchSound(q) {
+// what the search box will do with q: {kind, label, run}
+function classify(q) {
   q = q.trim().replace(/\s+/g, '');
-  if (!q) return;
-  let list;
-  if (/[ㄅ-ㄩ]/.test(q)) {
-    const tone = [...q].find(c => ZY_TONES.includes(c));
-    const base = q.replace(/[ˊˇˋ˙ˉ]/g, '');
+  if (!q) return null;
+  const um = q.match(/^(?:U\+|0x)([0-9A-F]{4,5})$/i);
+  if (um) return { kind: 'code', label: `编码 U+${um[1].toUpperCase()}`, chars: [String.fromCodePoint(parseInt(um[1], 16))] };
+  if ([...q].every(c => STROKE_KEYS[c] || /[1-5]/.test(c))) {
+    const seq = [...q].map(c => STROKE_KEYS[c] || c).join('');
+    return { kind: 'stroke', label: `笔顺 ${ordStr(seq)}（按书写顺序的前缀）`, seq };
+  }
+  const tm = q.match(/^(\d{1,2})画$/);
+  if (tm) return { kind: 'total', label: `总笔画 ${tm[1]} 画`, n: +tm[1] };
+  if (/^[ㄅ-ㄩˊˇˋ˙ˉ]+$/.test(q)) return { kind: 'zhuyin', label: `注音 ${q}`, q };
+  const py = normPinyin(q);
+  if (py && /^[a-zA-Zāáǎàēéěèīíǐìōóǒòūúǔùǖǘǚǜü:1-5]+$/.test(q)) return { kind: 'pinyin', label: `拼音 ${q}${py.tone ? '' : '（不限声调）'}`, py };
+  return { kind: 'chars', label: `汉字 ${q}（含关联代换：${[...S.set.rel].map(t => REL_NAMES[t]).join('、') || '无'}）`, chars: [...q] };
+}
+function runSearch(q, push = true) {
+  const c = classify(q);
+  if (!c) return;
+  let list = [];
+  if (c.kind === 'code' || c.kind === 'chars') {
+    const seen = new Set();
+    const add = ch => { for (const r of S.byChar.get(ch) || []) if (!seen.has(r.id)) { seen.add(r.id); list.push(r); } };
+    for (const ch of c.chars) {
+      add(ch);
+      if (c.kind === 'chars') for (const [t, d] of parseRel(S.rel[ch])) if (S.set.rel.includes(t)) add(d);
+    }
+  } else if (c.kind === 'stroke') {
+    list = S.recs.filter(r => r.ord.startsWith(c.seq) || (r.ordo && r.ordo !== r.ord && r.ordo.startsWith(c.seq)))
+      .sort((a, b) => a.tsc - b.tsc || a.pos - b.pos);
+  } else if (c.kind === 'total') {
+    list = S.recs.filter(r => r.tsc === c.n).sort((a, b) => a.rad - b.rad || a.sc - b.sc || a.pos - b.pos);
+  } else if (c.kind === 'zhuyin') {
+    const tone = [...c.q].find(ch => ZY_TONES.includes(ch));
     const strip = t => t.replace(/[ˊˇˋ˙ˉ]/g, '');
-    const hit = r => r.zyToks.some(t => tone ? t === q : strip(t) === base);
-    const first = r => tone ? r.zyToks[0] === q : strip(r.zyToks[0] || '') === base;
-    list = S.recs.filter(hit).sort((a, b) => (first(b) - first(a)) || a.pos - b.pos);
-  } else {
-    const p = normPinyin(q);
-    if (!p) { setResults(`音读「${q}」（无法识别的拼音）`, []); return; }
-    const want = p.tone ? p.base + p.tone : null;
-    const match = t => want ? t === want : t.replace(/\d/g, '') === p.base;
+    const base = strip(c.q);
+    const match = t => (tone ? t === c.q : strip(t) === base);
+    const first = r => match(r.zyToks[0] || '');
+    list = S.recs.filter(r => r.zyToks.some(match)).sort((a, b) => (first(b) - first(a)) || a.pos - b.pos);
+  } else if (c.kind === 'pinyin') {
+    const want = c.py.tone ? c.py.base + c.py.tone : null;
+    const match = t => (want ? t === want : t.replace(/\d/g, '') === c.py.base);
     const first = r => match(r.pyToks[0] || '');
     list = S.recs.filter(r => r.pyToks.some(match)).sort((a, b) => (first(b) - first(a)) || a.pos - b.pos);
   }
-  setResults(`音读「${q}」`, list);
+  S.results = { q, title: c.label.replace(/（.*$/, ''), list };
+  S.resShown = 0;
+  renderResults();
+  if (push) setHash(`q=${encodeURIComponent(q)}`, true);
+  if (list.length === 1) { openChar(list[0], { list, title: S.results.title }); return; }
+  showTab('res');
+  openSide(true);
+  if (!list.length) toast('没有找到');
 }
-function buildZhuyin() {
-  const box = $('#zy-keys');
-  for (const c of ZHUYIN + ZY_TONES) box.append(el('button', { type: 'button', onclick: () => { const i = $('#q-sound'); i.value += c; i.focus(); } }, c));
-  box.append(el('button', { type: 'button', onclick: () => { $('#q-sound').value = ''; } }, '清'));
+function renderResults() {
+  const R = S.results, box = $('#resList');
+  $('#tab-res').replaceChildren('检索', R ? el('span', { class: 'n' }, R.list.length) : '');
+  if (!R) {
+    $('#resTitle').textContent = '尚未检索';
+    box.replaceChildren(el('p', { class: 'none' }, '在顶栏检索框输入汉字、拼音、注音、笔顺或 U+ 码。'));
+    return;
+  }
+  $('#resTitle').textContent = `${R.title} · ${R.list.length} 字`;
+  if (!R.list.length) { box.replaceChildren(el('p', { class: 'none' }, '没有找到。')); return; }
+  if (!S.resShown) box.replaceChildren();
+  box.querySelector('.more')?.remove();
+  const end = Math.min(R.list.length, S.resShown + RES_STEP);
+  const ctx = { list: R.list, title: R.title };
+  for (const r of R.list.slice(S.resShown, end)) {
+    const rad = radOf(r);
+    box.append(el('a', {
+      class: 'hit' + (isVirtual(r) ? ' virtual' : '') + (S.cur === r ? ' cur' : ''), href: `#c=${r.id}`, 'data-id': r.id,
+      onclick: e => { e.preventDefault(); openChar(r, ctx); },
+    },
+    el('span', { class: 'c' }, charFace(r, 32)),
+    el('span', {}, el('span', { class: 'py' }, prettyPy(r.py) || '—'), el('span', { class: 'rs' }, `${rad.ch}部 ${r.sc} 画${isVirtual(r) ? ' · 虚位' : ''}`)),
+    el('span', { class: 'pg' }, pageOf(r))));
+  }
+  S.resShown = end;
+  if (end < R.list.length) box.append(el('button', { class: 'more', onclick: renderResults }, `再显示 ${Math.min(RES_STEP, R.list.length - end)} 个（共 ${R.list.length}）`));
 }
 
-/* ------------------------------------------------------------ single character */
-function openChar(r, ctx = null, idx = -1, push = true) {
-  S.cur = r;
-  if (ctx) { S.ctx = ctx; S.ctxIdx = idx; }
-  else if (!S.ctx || S.ctx[S.ctxIdx] !== r) { S.ctx = S.recs; S.ctxIdx = r.pos; }
-  renderChar();
-  showView('char');
-  if (push) setHash(`c=${r.id}`);
+/* ------------------------------------------------------------ side */
+const sideOverlay = () => innerWidth < 1000 || (document.body.classList.contains('scan-open') && innerWidth < 1500);
+function openSide(on) {
+  document.body.classList.toggle('side-open', on);
+  $('#btn-side').setAttribute('aria-expanded', String(on));
+  $('#scrim').hidden = !(on && sideOverlay());
 }
-function renderChar() {
-  const r = S.cur;
-  $('#char-empty').hidden = true;
-  $('#char-wrap').hidden = false;
-  const v = $('#c-viewer');
-  v.querySelector('.none')?.remove();
-  const img = $('#c-img');
-  if (r.img) {
-    img.hidden = false;
-    img.src = entryUrl(r);
-    img.alt = `《康熙字典》${label(r)} 字条`;
-    $('#c-copy').disabled = false;
-  } else {
-    img.hidden = true; img.removeAttribute('src');
-    $('#c-copy').disabled = true;
-    v.append(el('div', { class: 'none' }, '此字为“虚位字”：原书未收，', el('br'),
-      `按康熙字典第 ${pageOf(r)} 页的虚拟位置编入（${r.kxi}）。`, el('br'),
-      el('button', { onclick: () => openPage(pageOf(r)) }, '查看该页')));
+function showTab(t) {
+  for (const k of ['rad', 'res', 'toc']) {
+    $(`#tab-${k}`).setAttribute('aria-selected', String(k === t));
+    $(`#pane-${k}`).hidden = k !== t;
   }
-  applyZoom('c');
-  $('#c-prev').disabled = !(S.ctxIdx > 0);
-  $('#c-next').disabled = !(S.ctx && S.ctxIdx < S.ctx.length - 1);
-  renderInfo(r);
+  if (t === 'rad') renderRadPane();
+  if (t === 'toc') renderToc();
 }
-function renderInfo(r) {
-  const info = $('#c-info');
-  const rad = S.radicals[r.rad] || { ch: '?', strokes: 0 };
+function renderRadPane() {
+  const pane = $('#pane-rad');
+  if (S.selRad < 0) {
+    if (pane.dataset.mode === 'all') return markRadGrid();
+    pane.dataset.mode = 'all';
+    pane.replaceChildren();
+    let last = 0, grid = null;
+    for (const r of S.radicals) {
+      if (r.strokes !== last) { pane.append(el('h4', {}, `${r.strokes} 画`)); grid = el('div', { class: 'radgrid' }); pane.append(grid); last = r.strokes; }
+      grid.append(el('button', { 'data-r': r.i, title: `第 ${r.i + 1} 部 · ${r.ch}部 · ${r.recs.length} 字`, onclick: () => pickRadical(r.i) }, r.ch));
+    }
+    return markRadGrid();
+  }
+  const rad = S.radicals[S.selRad];
+  if (pane.dataset.mode !== 'r' + rad.i) {
+    pane.dataset.mode = 'r' + rad.i;
+    pane.replaceChildren(el('div', { class: 'rad-head' },
+      el('b', {}, rad.ch), el('span', {}, `第 ${rad.i + 1} 部 · ${rad.strokes} 画 · ${rad.recs.length} 字`),
+      el('button', { onclick: () => { S.selRad = -1; renderRadPane(); } }, '全部部首')));
+    const ctx = { list: rad.recs, title: `${rad.ch}部` };
+    const groups = new Map();
+    for (const r of rad.recs) { if (!groups.has(r.sc)) groups.set(r.sc, []); groups.get(r.sc).push(r); }
+    for (const k of [...groups.keys()].sort((a, b) => a - b)) {
+      pane.append(el('h4', {}, `余 ${k} 画`), el('div', { class: 'chargrid' }, groups.get(k).map(r => el('a', {
+        href: `#c=${r.id}`, 'data-id': r.id, class: isVirtual(r) ? 'virtual' : '',
+        title: `${label(r)} ${prettyPy(r.py).split(' ')[0] || ''} · 第 ${pageOf(r)} 页${isVirtual(r) ? ' · 虚位字' : ''}`,
+        onclick: e => { e.preventDefault(); openChar(r, ctx); if (sideOverlay()) openSide(false); },
+      }, charFace(r, 26)))));
+    }
+  }
+  markCur(pane);
+}
+function markRadGrid() {
+  const cur = S.cur ? S.cur.rad : -1;
+  $$('#pane-rad .radgrid button').forEach(b => b.classList.toggle('cur', +b.dataset.r === cur));
+}
+function markCur(box) {
+  let hit = null;
+  $$('[data-id]', box).forEach(a => { const on = S.cur && +a.dataset.id === S.cur.id; a.classList.toggle('cur', on); if (on) hit = a; });
+  if (hit) hit.scrollIntoView({ block: 'nearest' });
+}
+function pickRadical(i) {
+  S.selRad = i;
+  renderRadPane();
+  setHash(`r=${i}`, true);
+}
+function renderToc() {
+  const pane = $('#pane-toc');
+  if (!pane.childElementCount) {
+    const chip = p => el('a', { href: `#p=${p}`, 'data-p': p }, p);
+    const range = (a, b) => Array.from({ length: b - a + 1 }, (_, k) => a + k);
+    pane.append(el('h4', {}, `卷首 · 序、凡例、等韵、总目（1–${S.firstBody - 1}）`),
+      el('div', { class: 'pagegrid' }, range(1, S.firstBody - 1).map(chip)));
+    let last = 0, grid = null;
+    for (const r of S.radicals) {
+      if (r.strokes !== last) { pane.append(el('h4', {}, `${r.strokes} 画部首`)); grid = el('div', { class: 'toc-rad' }); pane.append(grid); last = r.strokes; }
+      grid.append(el('a', { href: `#p=${r.start}`, 'data-p': r.start, 'data-r': r.i, title: `${r.ch}部 起于第 ${r.start} 页` }, el('b', {}, r.ch), r.start));
+    }
+    pane.append(el('h4', {}, `附录 · 补遗、备考、检字（${S.lastBody + 1}–${S.pages}）`),
+      el('div', { class: 'pagegrid' }, range(S.lastBody + 1, S.pages).map(chip)));
+  }
+  // current: the page chip, or the radical the current page belongs to
+  const p = S.view === 'page' ? S.page : S.cur ? pageOf(S.cur) : 0;
+  const rad = S.cur && S.view !== 'page' ? S.cur.rad : radicalAtPage(p)?.i;
+  let hit = null;
+  $$('#pane-toc a').forEach(a => {
+    const on = a.dataset.r !== undefined ? +a.dataset.r === rad : +a.dataset.p === p;
+    a.classList.toggle('cur', on);
+    if (on) hit = a;
+  });
+  if (hit) hit.scrollIntoView({ block: 'nearest' });
+}
+
+/* ------------------------------------------------------------ views */
+function setView(v) {
+  S.view = v;
+  document.body.classList.toggle('is-home', v === 'home');
+  document.body.classList.toggle('is-page', v === 'page');
+  updateScan();
+  window.scrollTo(0, 0);
+}
+function setWhere(...kids) { $('#where').replaceChildren(...kids); }
+function setJump(p) { const j = $('#jump'); j.value = p ? String(p) : ''; }
+
+function renderHome() {
+  setView('home');
+  setWhere();
+  setJump('');
+  const last = S.byId.get(+localStorage.getItem('kx.last'));
+  let lastStroke = 0, row = null;
+  const table = el('div', { class: 'radtable' });
+  for (const r of S.radicals) {
+    if (r.strokes !== lastStroke) { row = el('div', { class: 'rs' }); table.append(el('span', { class: 'sn' }, `${r.strokes} 画`), row); lastStroke = r.strokes; }
+    row.append(el('a', { href: `#r=${r.i}`, title: `${r.ch}部 · ${r.recs.length} 字` }, r.ch));
+  }
+  const way = (t, ex, d) => el('li', {}, el('b', {}, t), d, ' ', ex.map(q => el('a', { href: `#q=${encodeURIComponent(q)}` }, el('code', {}, q))).reduce((a, x) => (a.length ? [...a, '　', x] : [x]), []));
+  $('#main').replaceChildren(el('div', { class: 'home' },
+    el('h1', { class: 'slip' }, '康熙字典', el('small', {}, '同文書局石印本')),
+    el('div', { class: 'home-body' },
+      el('p', { class: 'lede' }, '《康熙字典》清张玉书、陈廷敬等奉敕编，康熙五十五年（1716）成书，收字四万七千余，按二百一十四部排列。',
+        '此本据 UniHan《康熙字典》电子版（2000）所收同文書局石印本，', `共 ${S.recs.length.toLocaleString()} 字头、${S.pages} 页；`,
+        '字条图像与原书整页对照，原书页取自 Wikimedia Commons。'),
+      last ? el('a', { class: 'resume', href: `#c=${last.id}` }, '接着读', el('b', {}, charFace(last, 22)), el('span', {}, `${radOf(last).ch}部 · 第 ${pageOf(last)} 页`)) : null,
+      el('h2', {}, '查字', el('small', {}, '顶栏检索框一框通用，按 / 聚焦')),
+      el('ul', { class: 'ways' },
+        way('汉字', ['龜', '说'], '可输入多字；按设置里的关联代换一并查出繁简、异体等。'),
+        way('拼音 · 注音', ['zhong1', 'lǜ', 'ㄓㄨㄥ'], '不带声调则不限声调。'),
+        way('笔顺', ['31', '一丨丿'], '按书写顺序输入笔画（1 横 2 竖 3 撇 4 点 5 折），前缀匹配。'),
+        way('笔画 · 编码', ['9画', 'U+20000'], '总笔画，或 Unicode 码位。')),
+      el('h2', {}, '部首', el('small', {}, '二百一十四部')),
+      table,
+      el('div', { class: 'about' },
+        el('h2', {}, '关于'),
+        el('p', {}, '数据由光盘 UniHan KANGXI 1.0（2000-10-1）解密导出：字头索引、读音、笔顺、关联字、日文读音，字条与整页图像。',
+          '光盘未编码的扩展 B 字，其内码 2-XXXX 即 U+2XXXX。原书页优先用 Wikimedia Commons 上同一版本的扫描（SSID-12848503…08），Commons 缺的 80 页用光盘图像。',
+          '“地区字形”用思源宋体（Source Han Serif）与 Jigmo 字体显示，与光盘字形图并列，不替代原图。')))));
+}
+
+function openChar(r, ctx = null, push = true) {
+  S.cur = r;
+  if (ctx) S.ctx = ctx;
+  else if (!S.ctx || !S.ctx.list.includes(r)) S.ctx = { list: radOf(r).recs, title: `${radOf(r).ch}部` };
+  S.scanPage = pageOf(r);
+  S.scanZoom = false;
+  try { localStorage.setItem('kx.last', r.id); } catch (e) { /* private mode */ }
+  setView('entry');
+  renderEntry(r);
+  if (push) setHash(`c=${r.id}`);
+  if (!$('#pane-rad').hidden) { if (S.selRad !== r.rad) S.selRad = r.rad; renderRadPane(); }
+  if (!$('#pane-toc').hidden) renderToc();
+  markCur($('#resList'));
+}
+function step(d) {
+  if (S.view === 'page') return openPage(S.page + d);
+  if (S.view !== 'entry' || !S.ctx) return;
+  const i = S.ctx.list.indexOf(S.cur) + d;
+  if (i >= 0 && i < S.ctx.list.length) openChar(S.ctx.list[i], S.ctx);
+}
+function renderEntry(r) {
+  const rad = radOf(r);
+  const py = prettyPy(r.py);
+  setWhere(el('b', {}, charFace(r, 18)), `${rad.ch}部 · 余 ${r.sc} 画${py ? ' · ' + py.split(' ')[0] : ''}`);
+  setJump(r.kxi);
+
+  // info column
   const rows = [];
   const add = (k, ...v) => rows.push(el('dt', {}, k), el('dd', {}, ...v));
-  add('Unicode', /^[02]-/.test(r.uc) ? `U+${r.uc[0] === '2' ? '2' : ''}${r.uc.slice(2)}` : `未编码（内码 ${r.uc}）`);
+  add('Unicode', ucode(r));
   if (r.gbk) add('GBK', r.gbk);
   if (r.big5) add('Big5', r.big5);
-  add('康熙页码', el('a', { href: `#p=${pageOf(r)}`, onclick: e => { e.preventDefault(); openPage(pageOf(r)); } }, `第 ${pageOf(r)} 页`), ` · ${r.kxi}`);
-  add('部首', `${rad.ch}部（第${r.rad + 1}部）· 余 ${r.sc} 画 · 共 ${r.tsc} 画`);
+  add('康熙页码', el('a', { href: `#p=${pageOf(r)}` }, `第 ${pageOf(r)} 页`), ` · ${r.kxi}`);
+  add('部首', `${rad.ch}部（第 ${r.rad + 1} 部）· 余 ${r.sc} 画 · 共 ${r.tsc} 画`);
   if (r.radn && (r.radn !== rad.ch || r.tscn !== r.tsc)) add('新字形', `${r.radn}部 · 余 ${r.scn} 画 · 共 ${r.tscn} 画`);
-  if (r.py) add('拼音', prettyPy(r.py));
+  if (r.py) add('拼音', py);
   if (r.zy) add('注音', r.zy);
   add('笔顺', el('span', { class: 'ord' }, ordStr(r.ord)));
-  if (r.ordo && r.ordo !== r.ord) add('笔顺(旧)', el('span', { class: 'ord' }, ordStr(r.ordo)));
+  if (r.ordo && r.ordo !== r.ord) add('笔顺（旧）', el('span', { class: 'ord' }, ordStr(r.ordo)));
 
-  const parts = [];
-  if (isVirtual(r)) parts.push(el('div', { class: 'note' }, '虚位字：原书未收此字。'));
-  parts.push(el('div', { class: 'head' },
+  const info = [
+    el('h3', {}, '字形'),
     el('div', { class: 'glyphs' },
       // the character in the reader's own fonts (no web font), then the disc's two glyph images
       r.ch ? el('figure', {}, el('span', { class: 'sys' }, r.ch), el('figcaption', {}, '系统字形')) : null,
-      r.gly ? el('figure', {}, el('img', { src: glyphUrl(r, 'old'), alt: '' }), el('figcaption', {}, 'CD旧字形')) : null,
-      r.gly ? el('figure', {}, el('img', { src: glyphUrl(r, 'new'), alt: '' }), el('figcaption', {}, 'CD新字形')) : null)));
-  parts.push(el('dl', {}, rows));
-  if (r.ch) parts.push(el('h3', {}, '地区字形'), regionalForms(r));
-
+      r.gly ? el('figure', {}, el('img', { class: 'ink-img', src: glyphUrl(r, 'old'), alt: '' }), el('figcaption', {}, 'CD旧字形')) : null,
+      r.gly ? el('figure', {}, el('img', { class: 'ink-img', src: glyphUrl(r, 'new'), alt: '' }), el('figcaption', {}, 'CD新字形')) : null,
+      STALE_GLYPHS[r.ch] ? el('p', { class: 'src' }, staleNote(r.ch, '系统字体若按旧字表制作，系统字形可能画作另一形。')) : null),
+    el('h3', {}, '信息'), el('dl', {}, rows),
+  ];
+  if (r.ch) info.push(el('h3', {}, '地区字形'), regionalForms(r));
   const rel = parseRel(r.ch && S.rel[r.ch]);
   if (rel.length) {
     const groups = {};
     for (const [t, c] of rel) (groups[t] = groups[t] || []).push(c);
     const dl = el('dl');
     for (const t of Object.keys(REL_NAMES)) if (groups[t]) {
-      dl.append(el('dt', {}, REL_NAMES[t]), el('dd', {}, groups[t].map(c => el('a', { class: 'ch', href: '#', onclick: e => { e.preventDefault(); jumpChar(c); } }, c))));
+      dl.append(el('dt', {}, REL_NAMES[t]), el('dd', {}, groups[t].map(c => (isPUA(c)
+        ? el('span', { class: 'pua', title: `光盘私用区字符 U+${c.codePointAt(0).toString(16).toUpperCase()}，无字形可显示` }, '〔私用区〕')
+        : el('a', { class: 'ch', href: `#q=${encodeURIComponent(c)}`, title: `查「${c}」` }, c)))));
     }
-    parts.push(el('h3', {}, '关联字'), dl);
+    info.push(el('h3', {}, '关联字'), dl);
   }
   const jp = r.ch && S.jp[r.ch];
   if (jp) {
     const dl = el('dl');
     ['音读', '音读（其他）', '训读', '名乘'].forEach((k, i) => { if (jp[i]) dl.append(el('dt', {}, k), el('dd', {}, jp[i])); });
-    parts.push(el('h3', {}, '日文读音'), dl);
+    info.push(el('h3', {}, '日文读音'), dl);
   }
-  info.replaceChildren(...parts);
-}
-function jumpChar(c) {
-  const list = (S.byChar.get(c) || []).slice();
-  if (list.length) setResults(`「${c}」`, list);
-}
-function stepChar(d) {
-  if (!S.ctx) return;
-  const i = S.ctxIdx + d;
-  if (i < 0 || i >= S.ctx.length) return;
-  openChar(S.ctx[i], S.ctx, i);
-}
 
-/* ------------------------------------------------------------ page view */
-function buildToc() {
-  const toc = $('#toc');
-  const firstRad = S.radicals[0].start;
-  const link = (txt, p, cls) => el('a', {
-    class: cls, 'data-p': p, title: `第 ${p} 页`,
-    onclick: e => { S.tocPick = e.currentTarget; openPage(p); },
-  }, txt);
-  toc.append(el('h4', {}, '卷首'),
-    el('div', { class: 'tl' }, link('首页', 1), link(`序·凡例·等韵·总目 (1–${firstRad - 1})`, 1)));
-  let last = 0, box = null;
-  for (const r of S.radicals) {
-    if (r.strokes !== last) { toc.append(el('h4', {}, `${r.strokes} 画部首`)); box = el('div', { class: 'tl' }); toc.append(box); last = r.strokes; }
-    box.append(link(r.ch, r.start, 'rad'));
+  // the entry slip
+  let slip;
+  if (r.img) {
+    const img = el('img', { class: 'ink-img', src: entryUrl(r), alt: `《康熙字典》${label(r)} 字条` });
+    img.addEventListener('load', () => img.style.setProperty('--w', img.naturalWidth));
+    slip = el('figure', { class: 'slipcard' }, img, el('figcaption', { class: 'cap' }, `第 ${pageOf(r)} 页 · ${r.kxi}（修版）`));
+  } else {
+    slip = el('div', { class: 'slipcard none' }, '虚位字：原书未收此字，', el('br'),
+      `按第 ${pageOf(r)} 页的虚拟位置（${r.kxi}）编入。`);
   }
-  const lastBody = Math.max(...S.recs.map(pageOf));
-  if (S.pages > lastBody) toc.append(el('h4', {}, '附录'), el('div', { class: 'tl' }, link(`补遗·备考 (${lastBody + 1}–${S.pages})`, lastBody + 1)));
-}
-function openPage(p, push = true) {
-  p = Math.max(1, Math.min(S.pages, p | 0));
-  S.page = p;
-  renderPage();
-  showView('page');
-  if (push) setHash(`p=${p}`);
-}
-function renderPage() {
-  const p = S.page;
-  const img = $('#p-img');
-  const cm = commonsPage(p);
-  const commonsSrc = cm && { url: cm.url, note: () => el('span', {}, '图像来源：Wikimedia Commons ', el('a', { href: cm.file, target: '_blank', rel: 'noopener' }, cm.label), '（公有领域）') };
-  const localSrc = src => ({ url: pageUrl(p, src), note: () => (cm ? '图像来源：本地扫描（Commons 加载失败）' : '图像来源：本地扫描（Commons 无此页）') });
-  // pages on Commons are served from there (local copies exist only in a --full build);
-  // the other pages are local, in a cleaned and a raw version
-  const sources = cm ? [commonsSrc, localSrc('clean')] : [localSrc(S.psrc)];
-  $('#p-src').hidden = !!cm;
-  loadImage(img, sources.filter(Boolean), s => $('#p-source').replaceChildren(s.note()));
-  img.alt = `《康熙字典》第 ${p} 页`;
-  $('#p-num').value = p;
-  $('#p-num').max = S.pages;
-  $('#p-total').textContent = `/ ${S.pages}`;
-  $('#p-prev').disabled = p <= 1; $('#p-next').disabled = p >= S.pages;
-  applyZoom('p');
-  // characters on this page
-  const box = $('#p-chars');
-  const recs = (S.byPage.get(p) || []).filter(r => !isVirtual(r));
-  box.replaceChildren();
-  if (recs.length) {
-    box.append(el('span', { class: 'lbl' }, '本页字头'));
-    for (const r of recs) box.append(el('a', {
-      class: S.cur === r ? 'on' : '', title: `${label(r)} ${r.kxi}`,
-      onclick: () => openChar(r, recs, recs.indexOf(r)),
-    }, r.ch && !isExtB(r) ? r.ch : (r.gly ? el('img', { src: glyphUrl(r), alt: r.uc }) : r.uc)));
-  }
-  // highlight toc: the entry just clicked, otherwise every entry starting on the latest page <= p
-  // (several radicals can start on the same page, e.g. 龜 and 龠 on 1538)
-  const links = $$('#toc a');
-  links.forEach(a => a.classList.remove('on'));
-  if (S.tocPick && +S.tocPick.dataset.p === p) S.tocPick.classList.add('on');
-  else {
-    S.tocPick = null;
-    const start = Math.max(0, ...links.map(a => +a.dataset.p).filter(q => q <= p));
-    links.filter(a => +a.dataset.p === start).forEach(a => a.classList.add('on'));
-  }
-}
 
-/* ------------------------------------------------------------ zoom / drag / src */
-function applyZoom(w) {
-  const v = $(`#${w}-viewer`), img = $(`#${w}-img`), z = S[w + 'zoom'];
-  v.classList.toggle('fit', z === 'fit');
-  const set = () => {
-    if (z === 'fit') { img.style.width = ''; img.style.height = ''; }
-    else if (w === 'p') { img.style.width = PAGE_W * z + 'px'; img.style.height = 'auto'; }  // same size whatever the source
-    else if (img.naturalWidth) { img.style.width = img.naturalWidth * z + 'px'; img.style.height = img.naturalHeight * z + 'px'; }
-  };
-  set();
-  img.addEventListener('load', set, { once: true });
-  $$(`#${w}-zoom button`).forEach(b => b.classList.toggle('on', b.dataset.z === String(z)));
-  $$(`#${w}-src button`).forEach(b => b.classList.toggle('on', b.dataset.src === (w === 'p' ? S.psrc : S.src)));
-}
-function dragScroll(v) {
-  let sx, sy, sl, st, on = false;
-  v.addEventListener('mousedown', e => { if (e.button) return; on = true; sx = e.clientX; sy = e.clientY; sl = v.scrollLeft; st = v.scrollTop; v.classList.add('drag'); e.preventDefault(); });
-  window.addEventListener('mousemove', e => { if (on) { v.scrollLeft = sl - (e.clientX - sx); v.scrollTop = st - (e.clientY - sy); } });
-  window.addEventListener('mouseup', () => { on = false; v.classList.remove('drag'); });
+  // neighbours in the current list (radical, search results)
+  const list = S.ctx.list, i = list.indexOf(r);
+  const nb = (q, cls, tag) => q && el('a', { class: cls, href: `#c=${q.id}`, onclick: e => { e.preventDefault(); openChar(q, S.ctx); } },
+    el('small', {}, tag), el('b', {}, charFace(q, 26)), ' ', el('small', {}, `${radOf(q).ch}部 ${q.sc} 画 · 第 ${pageOf(q)} 页`));
+
+  $('#main').replaceChildren(el('article', { class: 'entry' },
+    el('header', { class: 'e-head' },
+      el('h1', {}, r.ch && !isExtB(r) ? r.ch : charFace(r, 52)),
+      el('div', { class: 'sum' }, el('b', {}, py || '—'), `${rad.ch}部 · 余 ${r.sc} 画 · 共 ${r.tsc} 画 · 第 ${pageOf(r)} 页`,
+        isVirtual(r) ? el('span', { class: 'vt' }, '虚位') : null,
+        el('br'), el('small', {}, `${S.ctx.title}　${i + 1} / ${list.length}`)),
+      el('div', { class: 'tools' },
+        r.img ? el('button', { class: 'btn', onclick: copyImage, title: '复制字条图像' }, '复制字条') : null,
+        r.ch ? el('button', { class: 'btn', onclick: () => copyText(r.ch), title: '复制这个字' }, '复制字') : null,
+        el('a', { class: 'btn', href: `#p=${pageOf(r)}`, title: '在正文中看整页' }, '整页'))),
+    el('div', { class: 'e-body' }, slip, el('div', { class: 'info' }, info)),
+    el('nav', { class: 'e-foot' },
+      nb(list[i + 1], 'next', '下一字 ←'),
+      nb(list[i - 1], 'prev', '→ 上一字'))));
 }
 async function copyImage() {
-  const img = $('#c-img');
+  const img = $('.slipcard img');
   try {
     const blob = await fetch(img.src).then(r => r.blob());
     await navigator.clipboard.write([new ClipboardItem({ [blob.type || 'image/png']: blob })]);
-    setStatus('已复制图像到剪贴板');
-  } catch (e) {
-    setStatus('浏览器不允许复制图像，请右键图像选择复制');
+    toast('已复制字条图像');
+  } catch (e) { toast('浏览器不允许复制图像，请右键图像复制'); }
+}
+async function copyText(t) {
+  try { await navigator.clipboard.writeText(t); toast(`已复制「${t}」`); } catch (e) { toast('无法复制'); }
+}
+
+function openPage(p, push = true) {
+  p = Math.max(1, Math.min(S.pages, p | 0));
+  S.page = p;
+  setView('page');
+  setWhere(el('b', {}, `第 ${p} 页`), pageLabel(p));
+  setJump(p);
+  const box = el('div', { class: 'pageimg' }), img = el('img');
+  const note = el('span', { class: 'src' });
+  loadPage(img, box, p, true, n => note.replaceChildren('图像：', n));
+  box.append(img);
+  img.addEventListener('click', () => box.classList.toggle('zoom'));
+  const recs = (S.byPage.get(p) || []).filter(r => !isVirtual(r));
+  const nav = (q, t) => el('button', { class: 'btn', disabled: q < 1 || q > S.pages, onclick: () => openPage(q) }, t);
+  $('#main').replaceChildren(el('section', { class: 'pageview' },
+    el('header', { class: 'pv-head' }, el('h1', {}, `第 ${p} 页`), el('span', {}, pageLabel(p)), el('span', { class: 'sp' }),
+      nav(p + 1, '‹ 下一页'), nav(p - 1, '上一页 ›'), note),
+    recs.length ? el('div', { class: 'pagechars' }, recs.map(r => el('a', {
+      href: `#c=${r.id}`, title: `${label(r)} ${r.kxi}`, class: S.cur === r ? 'cur' : '',
+      onclick: e => { e.preventDefault(); openChar(r, { list: recs, title: `第 ${p} 页` }); },
+    }, charFace(r, 22)))) : null,
+    box,
+    el('nav', { class: 'pv-nav' }, nav(p + 1, '‹ 下一页'), nav(p - 1, '上一页 ›'))));
+  if (push) setHash(`p=${p}`);
+  if (!$('#pane-toc').hidden) renderToc();
+}
+
+/* ------------------------------------------------------------ 原书页 panel */
+function scanWanted() { return S.view === 'entry' && S.set.scan !== false; }
+function updateScan() {
+  const on = scanWanted();
+  $('#scan').hidden = !on;
+  document.body.classList.toggle('scan-open', on);
+  $('#btn-scan').setAttribute('aria-pressed', String(S.set.scan !== false));
+  $('#btn-scan').disabled = S.view !== 'entry';
+  if (on) renderScan();
+  if (document.body.classList.contains('side-open')) $('#scrim').hidden = !sideOverlay();
+}
+function renderScan() {
+  const p = S.scanPage;
+  if (!p) return;
+  $('#scan-title').textContent = `第 ${p} 页 · ${pageLabel(p)}`;
+  $('#scan-prev').disabled = p >= S.pages;
+  $('#scan-next').disabled = p <= 1;
+  const box = $('#scan-img-box'), img = $('#scanImg');
+  box.classList.toggle('zoom', S.scanZoom);
+  const key = `${p}/${S.scanZoom}/${S.set.psrc}`;
+  if (img.dataset.key !== key) {
+    img.dataset.key = key;
+    loadPage(img, box, p, S.scanZoom, n => $('#scan-links').replaceChildren(n, el('a', { href: `#p=${p}` }, '在正文看整页')));
   }
+  const recs = (S.byPage.get(p) || []).filter(r => !isVirtual(r));
+  $('#scan-meta').replaceChildren(...(recs.length ? [el('div', { class: 'lab' }, '本页字头'), el('div', { class: 'pagechars' }, recs.map(r => el('a', {
+    href: `#c=${r.id}`, title: `${label(r)} ${r.kxi}`, class: S.cur === r ? 'cur' : '',
+    onclick: e => { e.preventDefault(); openChar(r, { list: recs, title: `第 ${p} 页` }); },
+  }, charFace(r, 22))))] : []));
 }
 
 /* ------------------------------------------------------------ routing */
 let hashLock = false;
-function setHash(h) { if (location.hash.slice(1) !== h) { hashLock = true; location.hash = h; } }
+function setHash(h, replace = false) {
+  if (location.hash.slice(1) === h) return;
+  hashLock = true;
+  if (replace) history.replaceState(null, '', '#' + h); else location.hash = h;
+  if (replace) hashLock = false;
+}
 function route() {
   if (hashLock) { hashLock = false; return; }
   const h = new URLSearchParams(location.hash.slice(1));
-  if (h.has('c')) { const r = S.byId.get(+h.get('c')); if (r) openChar(r, null, -1, false); }
-  else if (h.has('p')) openPage(+h.get('p'), false);
-  else if (h.has('q')) { $('#q-input').value = h.get('q'); searchInput(h.get('q')); }
+  if (h.has('c')) { const r = S.byId.get(+h.get('c')); if (r) return openChar(r, null, false); }
+  if (h.has('p')) return openPage(+h.get('p'), false);
+  if (h.has('q')) { $('#q').value = h.get('q'); runSearch(h.get('q'), false); if (S.view === 'home') renderHome(); return; }
+  if (h.has('r')) {
+    S.selRad = Math.max(0, Math.min(213, +h.get('r')));
+    showTab('rad'); openSide(true);
+    const rad = S.radicals[S.selRad];
+    if (rad.recs.length) return openChar(rad.recs.find(r => !isVirtual(r)) || rad.recs[0], { list: rad.recs, title: `${rad.ch}部` }, false);
+  }
+  renderHome();
 }
 
 /* ------------------------------------------------------------ wire up */
+function updateAssist() {
+  const c = classify($('#q').value);
+  $('#as-hint').replaceChildren(...(c ? ['按 ', el('b', {}, c.label), ' 检索，Enter 执行'] : ['输入汉字、拼音（zhong1）、注音、笔顺（12345 或 一丨丿丶乛）、“9画”或 U+4E00']));
+}
+function insertQ(t) {
+  const q = $('#q');
+  q.value = t === '⌫' ? [...q.value].slice(0, -1).join('') : q.value + t;
+  q.focus();
+  updateAssist();
+}
 function wire() {
-  $$('.modes button').forEach(b => b.addEventListener('click', () => showMode(b.dataset.mode)));
-  $$('.views button').forEach(b => b.addEventListener('click', () => {
-    const v = b.dataset.view;
-    if (v === 'page') openPage(S.cur && S.view === 'char' ? pageOf(S.cur) : S.page);
-    else if (v === 'char' && S.cur) openChar(S.cur, S.ctx, S.ctxIdx);
-    else showView(v);
-  }));
-  $('#f-input').addEventListener('submit', e => { e.preventDefault(); searchInput($('#q-input').value); });
-  $('#f-total').addEventListener('submit', e => { e.preventDefault(); const n = +$('#q-total').value; if (n > 0) searchTotal(n); });
-  $$('.strokes button').forEach(b => b.addEventListener('click', () => { S.seq += b.dataset.s; renderSeq(); }));
-  $('#s-back').addEventListener('click', () => { S.seq = S.seq.slice(0, -1); renderSeq(); });
-  $('#s-clear').addEventListener('click', () => { S.seq = ''; renderSeq(); });
-  $('#s-go').addEventListener('click', searchStroke);
-  $('#f-sound').addEventListener('submit', e => { e.preventDefault(); searchSound($('#q-sound').value); });
-  $('#zy-toggle').addEventListener('click', () => { const z = $('#zy-keys'); z.hidden = !z.hidden; });
+  // search box and its keypads
+  const q = $('#q'), assist = $('#assist');
+  $('#as-strokes').append(...Object.entries(STROKE).map(([d, c]) => el('button', { type: 'button', title: `${d}`, onmousedown: e => e.preventDefault(), onclick: () => insertQ(c) }, c)));
+  $('#as-zy').append(...[...ZHUYIN + ZY_TONES].map(c => el('button', { type: 'button', onmousedown: e => e.preventDefault(), onclick: () => insertQ(c) }, c)));
+  $('#assist .mini').addEventListener('mousedown', e => e.preventDefault());
+  $('#assist .mini').addEventListener('click', () => insertQ('⌫'));
+  q.addEventListener('focus', () => { assist.hidden = false; updateAssist(); });
+  q.addEventListener('blur', () => { assist.hidden = true; });
+  q.addEventListener('input', updateAssist);
+  $('#searchForm').addEventListener('submit', e => { e.preventDefault(); if (q.value.trim()) { runSearch(q.value); q.blur(); } });
 
-  $('#c-prev').addEventListener('click', () => stepChar(-1));
-  $('#c-next').addEventListener('click', () => stepChar(1));
-  $('#c-page').addEventListener('click', () => S.cur && openPage(pageOf(S.cur)));
-  $('#c-copy').addEventListener('click', copyImage);
-  $('#p-prev').addEventListener('click', () => openPage(S.page - 1));
-  $('#p-next').addEventListener('click', () => openPage(S.page + 1));
-  $('#f-page').addEventListener('submit', e => { e.preventDefault(); openPage(+$('#p-num').value); });
-  for (const w of ['c', 'p']) {
-    $$(`#${w}-zoom button`).forEach(b => b.addEventListener('click', () => {
-      const before = w === 'p' && commonsPage(S.page)?.url;
-      S[w + 'zoom'] = b.dataset.z === 'fit' ? 'fit' : +b.dataset.z;
-      if (before && before !== commonsPage(S.page).url) renderPage();  // needs a larger Commons thumbnail
-      else applyZoom(w);
-    }));
-    $$(`#${w}-src button`).forEach(b => b.addEventListener('click', () => {
-      if (w === 'p') { S.psrc = b.dataset.src; renderPage(); }
-      else { S.src = b.dataset.src; if (S.cur) renderChar(); }
-    }));
-    dragScroll($(`#${w}-viewer`));
-  }
+  // page / position jump
+  const jump = $('#jump');
+  jump.addEventListener('focus', () => jump.select());
+  jump.addEventListener('keydown', e => {
+    if (e.key === 'Escape') { jump.blur(); return; }
+    if (e.key !== 'Enter') return;
+    const v = jump.value.trim();
+    let ok = false;
+    if (/^\d{1,4}$/.test(v) && +v >= 1 && +v <= S.pages) { openPage(+v); ok = true; }
+    else if (/^\d{1,4}\.\d{3}$/.test(v)) { const r = S.byKxi.get(v.padStart(8, '0')); if (r) { openChar(r); ok = true; } }
+    if (ok) jump.blur();
+    else { jump.classList.remove('bad'); void jump.offsetWidth; jump.classList.add('bad'); toast('页码 1–' + S.pages + '，或位置号如 1447.250'); }
+  });
+
+  // side
+  $('#btn-side').addEventListener('click', () => openSide(!document.body.classList.contains('side-open')));
+  $('#scrim').addEventListener('click', () => openSide(false));
+  for (const k of ['rad', 'res', 'toc']) $(`#tab-${k}`).addEventListener('click', () => showTab(k));
+  $('#resClose').addEventListener('click', () => { S.results = null; renderResults(); });
+
+  // 原书页 panel
+  $('#btn-scan').addEventListener('click', () => { S.set.scan = S.set.scan === false; saveSettings(); updateScan(); });
+  $('#scan-close').addEventListener('click', () => { S.set.scan = false; saveSettings(); updateScan(); });
+  // a Chinese book turns right-to-left: ‹ is the next page
+  $('#scan-prev').addEventListener('click', () => { S.scanPage = Math.min(S.pages, S.scanPage + 1); renderScan(); });
+  $('#scan-next').addEventListener('click', () => { S.scanPage = Math.max(1, S.scanPage - 1); renderScan(); });
+  $('#scanImg').addEventListener('click', () => { S.scanZoom = !S.scanZoom; renderScan(); });
+
+  // settings
+  const pop = $('#settings');
+  $('#btn-set').addEventListener('click', e => { e.stopPropagation(); pop.hidden = !pop.hidden; $('#btn-set').setAttribute('aria-expanded', String(!pop.hidden)); });
+  document.addEventListener('click', e => { if (!pop.hidden && !pop.contains(e.target)) { pop.hidden = true; $('#btn-set').setAttribute('aria-expanded', 'false'); } });
+  $$('#theme-ctl button').forEach(b => b.addEventListener('click', () => { S.set.theme = b.dataset.theme; saveSettings(); applySettings(); }));
+  $$('#size-ctl button').forEach(b => b.addEventListener('click', () => { S.set.size = +b.dataset.size; saveSettings(); applySettings(); }));
+  $$('#psrc-ctl button').forEach(b => b.addEventListener('click', () => {
+    S.set.psrc = b.dataset.psrc; saveSettings(); applySettings();
+    if (S.view === 'page') openPage(S.page, false); else if (S.view === 'entry') renderScan();
+  }));
+  $$('#rel-opts input').forEach(i => i.addEventListener('change', () => {
+    S.set.rel = $$('#rel-opts input').filter(x => x.checked).map(x => x.value).join(''); saveSettings();
+  }));
+
+  // keyboard: / search, T side, I panel; ← next, → previous (a Chinese book turns right-to-left)
   document.addEventListener('keydown', e => {
+    if (e.key === 'Escape') { pop.hidden = true; if (sideOverlay()) openSide(false); }
     if (e.target.matches('input, textarea') || e.altKey || e.ctrlKey || e.metaKey) return;
-    if (S.view === 'char') { if (e.key === 'ArrowLeft') stepChar(-1); if (e.key === 'ArrowRight') stepChar(1); }
-    if (S.view === 'page') {
-      // the book reads right-to-left: ← goes to the next page, like turning a Chinese book
-      if (e.key === 'ArrowLeft' || e.key === 'PageDown') openPage(S.page + 1);
-      if (e.key === 'ArrowRight' || e.key === 'PageUp') openPage(S.page - 1);
-    }
+    if (e.key === '/') { e.preventDefault(); q.focus(); }
+    else if (e.key === 't' || e.key === 'T') openSide(!document.body.classList.contains('side-open'));
+    else if ((e.key === 'i' || e.key === 'I') && S.view === 'entry') $('#btn-scan').click();
+    else if (e.key === 'ArrowLeft') { e.preventDefault(); step(1); }
+    else if (e.key === 'ArrowRight') { e.preventDefault(); step(-1); }
   });
   window.addEventListener('hashchange', route);
+  window.addEventListener('resize', () => { if (document.body.classList.contains('side-open')) $('#scrim').hidden = !sideOverlay(); });
 }
 
 (async function main() {
+  loadSettings();
+  applySettings();
   wire();
-  showView('results');
   try {
     await load();
   } catch (e) {
-    setStatus('数据载入失败：请用 python3 -m http.server -d web 启动后访问');
+    $('#main').replaceChildren(el('p', { class: 'msg' }, '数据载入失败：请用 python3 -m http.server -d web 启动后访问。'));
     console.error(e);
     return;
   }
-  buildRadicals();
-  buildZhuyin();
-  buildToc();
-  renderSeq();
-  if (location.hash.length > 1) route();
+  showTab('rad');
+  if (innerWidth >= 1500) openSide(true);
+  route();
 })();

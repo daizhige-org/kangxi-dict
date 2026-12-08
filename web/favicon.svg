@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+  <rect x="2" y="2" width="60" height="60" rx="12" fill="#a8322b"/>
+  <rect x="8" y="8" width="48" height="48" rx="7" fill="none" stroke="#fbfbf9" stroke-width="2.5"/>
+  <text x="32" y="45" text-anchor="middle" font-size="34" font-weight="700" fill="#fbfbf9"
+        font-family="'Songti SC','Noto Serif CJK SC','Source Han Serif SC',STSong,SimSun,serif">字</text>
+</svg>

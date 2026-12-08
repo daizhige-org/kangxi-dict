@@ -36,6 +36,13 @@ def commons_pages():
 # half); its 龜 record is the 正字通 variant heading page 1538
 START_FIX = {'龜': 1537}
 
+# records whose code points the disc swapped; the images and positions are right, so swap the
+# character, code, GBK and Big5. 0420.160 is the 正字通 譌 form 扌+日, encoded from this very
+# position as U+22A8F (G source GKX-0420.16); 0420.170 is 抇 U+6287 扌+曰 (戶骨切). Unihan
+# kKangXi, 漢語大字典 and 大漢和辭典 all agree.
+CODE_SWAP = [(10268, 10269)]
+CODE_FIELDS = ('char', 'ucode', 'gbkcode', 'big5')
+
 # standard stroke count of each of the 214 Kangxi radicals (first radical number of each stroke group)
 _RAD_GROUPS = [1, 7, 30, 61, 95, 118, 147, 167, 176, 187, 195, 201, 205, 209, 211, 212, 214]
 RAD_STROKES = [sum(1 for g in _RAD_GROUPS if g <= n) for n in range(1, 215)]
@@ -73,6 +80,10 @@ def build_data():
     dd = os.path.join(WEB, 'data')
     os.makedirs(dd, exist_ok=True)
     rows = read_csv('index.csv')
+    by_id = {int(r['Main_idx']): r for r in rows}
+    for a, b in CODE_SWAP:
+        for k in CODE_FIELDS:
+            by_id[a][k], by_id[b][k] = by_id[b][k], by_id[a][k]
     has_entry = set(int(f[:-4]) for f in os.listdir(os.path.join(SRC, 'entries/clean')))
     has_glyph = set(int(f[:5]) for f in os.listdir(os.path.join(SRC, 'glyphs')) if f.endswith('_old.tif'))
 
@@ -96,7 +107,8 @@ def build_data():
         ch = r['char']
         if not ch and r['ucode'].startswith('2-'):
             # the disc predates CJK Ext B and leaves those characters uncoded; its code 2-XXXX
-            # is U+2XXXX (checked against Unihan kKangXi: 18,484 of 18,486 page numbers agree)
+            # is U+2XXXX (checked against Unihan kKangXi: after CODE_SWAP, 18,485 of 18,486
+            # positions agree; the disc gives 𦁟 U+2605F 0929.290, Unihan 0929.190)
             ch = chr(0x20000 + int(r['ucode'][2:], 16))
         py = ' '.join(x for x in (r['p1'], r['p2'], r['p3'], r['p4']) if x)
         zy = ' '.join(x for x in (r['p1_o'], r['p2_o'], r['p3_o'], r['p4_o']) if x)
