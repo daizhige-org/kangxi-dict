@@ -4,9 +4,9 @@
 Usage:
     python3 build_web.py [OUTPUT_DIR] [WEB_DIR] [--full]   (defaults: output web)
 
-By default (online layout) the build skips local page images for the pages that
-data/commons_pages.json maps to the Wikimedia Commons scan (the site loads those from
-upload.wikimedia.org) and skips the raw-scan entry images (only the cleaned ones are shown).
+By default (online layout) the build skips the page images (the site loads every page from
+the Wikimedia Commons scans, data/commons1958_pages.json and data/commons_pages.json) and the
+raw-scan entry images (only the cleaned ones are shown).
 --full converts everything: all 1683 pages and both entry versions.
 
 Converts TIFF G4 images to PNG (browsers cannot show G4 TIFF) into WEB_DIR/img
@@ -23,13 +23,7 @@ SRC = _ARGS[0] if len(_ARGS) > 0 else 'output'
 WEB = _ARGS[1] if len(_ARGS) > 1 else 'web'
 FULL = '--full' in sys.argv
 COMMONS = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'data', 'commons_pages.json')
-
-
-def commons_pages():
-    if not os.path.exists(COMMONS):
-        return set()
-    with open(COMMONS, encoding='utf-8') as f:
-        return set(int(k) for k in json.load(f)['pages'])
+COMMONS1958 = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'data', 'commons1958_pages.json')
 
 
 # section starts the data gets wrong: the disc has no record for the main 龜 entry (1537, left
@@ -72,15 +66,12 @@ def convert(job):
 
 
 def jobs():
-    skip = set() if FULL else commons_pages()
-    subs = ['entries/clean', 'pages/clean', 'pages/raw', 'glyphs'] + (['entries/raw'] if FULL else [])
+    subs = ['entries/clean', 'glyphs'] + (['entries/raw', 'pages/clean', 'pages/raw'] if FULL else [])
     for sub in subs:
         sd, dd = os.path.join(SRC, sub), os.path.join(WEB, 'img', sub)
         os.makedirs(dd, exist_ok=True)
         for fn in sorted(os.listdir(sd)):
             if fn.endswith('.tif'):
-                if sub.startswith('pages/') and int(fn[:4]) in skip:
-                    continue
                 yield os.path.join(sd, fn), os.path.join(dd, fn[:-4] + '.png')
 
 
@@ -181,6 +172,8 @@ def build_data():
                   f, ensure_ascii=False, separators=(',', ':'))
     if os.path.exists(COMMONS):
         shutil.copyfile(COMMONS, os.path.join(dd, 'commons.json'))
+    if os.path.exists(COMMONS1958):
+        shutil.copyfile(COMMONS1958, os.path.join(dd, 'commons1958.json'))
     print('data:', len(data), 'records,', len(radicals), 'radicals,', npages, 'pages', file=sys.stderr)
 
 

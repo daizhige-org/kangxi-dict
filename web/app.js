@@ -14,17 +14,16 @@ const RES_STEP = 200;
 
 const S = {
   recs: [], byId: new Map(), byChar: new Map(), byPage: new Map(), byKxi: new Map(),
-  radicals: [], pages: 0, rel: {}, jp: {}, commons: null, variants: {}, text: new Map(),
+  radicals: [], pages: 0, rel: {}, jp: {}, scans: {}, variants: {}, text: new Map(),
   view: 'home', cur: null, page: 0, scanPage: 0, scanZoom: false,
   results: null, resShown: 0, selRad: -1, firstBody: 75, lastBody: 1631,
-  set: { theme: 'auto', size: 1, psrc: 'clean', rel: 'FYO' },
+  set: { theme: 'auto', size: 1, ed: 'zh', rel: 'FYO' },
 };
 
 /* ------------------------------------------------------------ helpers */
 const pad = (n, w) => String(n).padStart(w, '0');
 const glyphUrl = (r, form = 'old') => `img/glyphs/${pad(r.id, 5)}_${form}.png`;
 const entryUrl = r => `img/entries/clean/${pad(r.id, 5)}.png`;
-const localPageUrl = (p, src) => `img/pages/${src}/${pad(p, 4)}.png`;
 const pageOf = r => parseInt(r.kxi.slice(0, 4), 10);
 const isVirtual = r => !r.kxi.endsWith('0');
 const isExtB = r => !!r.ch && r.ch.codePointAt(0) > 0xffff;
@@ -86,17 +85,20 @@ function applySettings() {
   const press = (sel, attr, v) => $$(sel).forEach(b => b.setAttribute('aria-pressed', String(b.dataset[attr] === String(v))));
   press('#theme-ctl button', 'theme', S.set.theme);
   press('#size-ctl button', 'size', S.set.size);
-  press('#psrc-ctl button', 'psrc', S.set.psrc);
+  press('#ed-ctl button', 'ed', S.set.ed);
   $$('#rel-opts input').forEach(i => { i.checked = S.set.rel.includes(i.value); });
 }
 
-/* ------------------------------------------------- page images (Commons or local) */
-// Commons holds the same 同文書局 lithograph (commons_align.py maps 1603 of the 1683 pages);
-// the other 80 pages are local, cleaned or raw
-function commonsPage(p, w) {
-  const m = S.commons && S.commons.pages[p];
+/* ------------------------------------------------- page images (Wikimedia Commons) */
+// Two scans of the book on Wikimedia Commons, both of the same 同文書局 lithograph:
+// zh: 中华书局 1958 photo-reprint, one PDF, all 1683 pages (commons1958_align.py; PDF page = page + 5)
+// tw: 6 volumes SSID-12848503…08, higher resolution but faded, 1603 pages (commons_align.py)
+// The edition chosen in settings is tried first, then the other.
+const EDITIONS = { zh: '中华书局 1958 年影印本', tw: '同文書局本 6 册' };
+function commonsPage(ed, p, w) {
+  const c = S.scans[ed], m = c && c.pages[p];
   if (!m) return null;
-  const f = S.commons.files[m[0] - 1], q = f.path.split('/')[2];
+  const f = c.files[m[0] - 1], q = f.path.split('/')[2];
   return {
     url: `https://thumb.wikimedia.org/wikipedia/commons/thumb/${f.path}/page${m[1]}-${w}px-${q}.jpg`,
     file: `https://commons.wikimedia.org/w/index.php?title=File:${q}&page=${m[1]}`,
@@ -104,12 +106,13 @@ function commonsPage(p, w) {
   };
 }
 function pageSources(p, big) {
-  const cm = commonsPage(p, big ? 1280 : 960);
-  if (cm) return [
-    { url: cm.url, note: () => el('span', {}, 'Wikimedia Commons ', el('a', { href: cm.file, target: '_blank', rel: 'noopener' }, cm.label), '（公有领域）') },
-    { url: localPageUrl(p, 'clean'), note: () => '本地扫描（Commons 载入失败）' },
-  ];
-  return [{ url: localPageUrl(p, S.set.psrc), note: () => `本地扫描（${S.set.psrc === 'raw' ? '原扫描' : '修版'}；Commons 无此页）` }];
+  const eds = S.set.ed === 'tw' ? ['tw', 'zh'] : ['zh', 'tw'];
+  const out = [];
+  for (const ed of eds) {
+    const cm = commonsPage(ed, p, big ? 1280 : 960);
+    if (cm) out.push({ url: cm.url, note: () => el('span', {}, `${EDITIONS[ed]}（${ed === S.set.ed ? '' : '所选版本无此页；'}Wikimedia Commons `, el('a', { href: cm.file, target: '_blank', rel: 'noopener' }, cm.label), '，公有领域）') });
+  }
+  return out;
 }
 // load the first source that works into img; box gets a spinner while loading
 function loadPage(img, box, p, big, onNote) {
@@ -230,13 +233,15 @@ function regionalForms(r) {
 
 /* ------------------------------------------------------------ load */
 async function load() {
-  const [idx, meta, commons, variants] = await Promise.all([
+  const opt = (u, d) => fetch(u).then(r => (r.ok ? r.json() : d)).catch(() => d);
+  const [idx, meta, zh, tw, variants] = await Promise.all([
     fetch('data/index.json').then(r => r.json()),
     fetch('data/meta.json').then(r => r.json()),
-    fetch('data/commons.json').then(r => (r.ok ? r.json() : null)).catch(() => null),
-    fetch('data/variants.json').then(r => (r.ok ? r.json() : {})).catch(() => ({})),
+    opt('data/commons1958.json', null),
+    opt('data/commons.json', null),
+    opt('data/variants.json', {}),
   ]);
-  S.commons = commons;
+  S.scans = { zh, tw };
   S.variants = variants;
   const C = idx.cols;
   S.recs = idx.rows.map((row, i) => {
@@ -477,7 +482,7 @@ function renderHome() {
     el('div', { class: 'home-body' },
       el('p', { class: 'lede' }, '《康熙字典》清张玉书、陈廷敬等奉敕编，康熙五十五年（1716）成书，收字四万七千余，按二百一十四部排列。',
         '此本据 UniHan《康熙字典》电子版（2000）所收同文書局石印本，', `共 ${S.recs.length.toLocaleString()} 字头、${S.pages} 页；`,
-        '字条图像与原书整页对照，原书页取自 Wikimedia Commons。'),
+        '字条图像与原书整页对照，原书页取自 Wikimedia Commons（中华书局 1958 年影印本）。'),
       last ? el('a', { class: 'resume', href: `#c=${last.id}` }, '接着读', el('b', {}, charFace(last, 22)), el('span', {}, `${radOf(last).ch}部 · 第 ${pageOf(last)} 页`)) : null,
       el('h2', {}, '查字', el('small', {}, '顶栏检索框一框通用，按 / 聚焦')),
       el('ul', { class: 'ways' },
@@ -490,7 +495,7 @@ function renderHome() {
       el('div', { class: 'about' },
         el('h2', {}, '关于'),
         el('p', {}, '数据由光盘 UniHan KANGXI 1.0（2000-10-1）解密导出：字头索引、读音、笔顺、关联字、日文读音，字条与整页图像。',
-          '光盘未编码的扩展 B 字，其内码 2-XXXX 即 U+2XXXX。原书页优先用 Wikimedia Commons 上同一版本的扫描（SSID-12848503…08），Commons 缺的 80 页用光盘图像。',
+          '光盘未编码的扩展 B 字，其内码 2-XXXX 即 U+2XXXX。原书页用 Wikimedia Commons 上的两种扫描：中华书局 1958 年影印本（SSID-10035931，全 1683 页，默认）与同文書局本 6 册（SSID-12848503…08，缺 80 页），可在设置里切换。',
           '“地区字形”用思源宋体（Source Han Serif）与 Jigmo 字体显示，与光盘字形图并列，不替代原图。')))));
 }
 
@@ -668,7 +673,7 @@ function renderScan() {
   $('#scan-next').disabled = p <= 1;
   const box = $('#scan-img-box'), img = $('#scanImg');
   box.classList.toggle('zoom', S.scanZoom);
-  const key = `${p}/${S.scanZoom}/${S.set.psrc}`;
+  const key = `${p}/${S.scanZoom}/${S.set.ed}`;
   if (img.dataset.key !== key) {
     img.dataset.key = key;
     loadPage(img, box, p, S.scanZoom, n => $('#scan-links').replaceChildren(n, el('a', { href: `#p=${p}` }, '在正文看整页')));
@@ -757,8 +762,9 @@ function wire() {
   document.addEventListener('click', e => { if (!pop.hidden && !pop.contains(e.target)) { pop.hidden = true; $('#btn-set').setAttribute('aria-expanded', 'false'); } });
   $$('#theme-ctl button').forEach(b => b.addEventListener('click', () => { S.set.theme = b.dataset.theme; saveSettings(); applySettings(); }));
   $$('#size-ctl button').forEach(b => b.addEventListener('click', () => { S.set.size = +b.dataset.size; saveSettings(); applySettings(); }));
-  $$('#psrc-ctl button').forEach(b => b.addEventListener('click', () => {
-    S.set.psrc = b.dataset.psrc; saveSettings(); applySettings();
+  $$('#ed-ctl button').forEach(b => b.addEventListener('click', () => {
+    S.set.ed = b.dataset.ed;
+    saveSettings(); applySettings();
     if (S.view === 'page') openPage(S.page, false); else if (S.view === 'entry') renderScan();
   }));
   $$('#rel-opts input').forEach(i => i.addEventListener('change', () => {

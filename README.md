@@ -10,10 +10,11 @@ python3 extract_kangxi.py DISC1.iso DISC2.iso output   # 解密导出 → output
 python3 build_web.py output web                         # 转 PNG + 生成 JSON → web/img, web/data（约 270 MB）
 python3 make_fonts.py SourceHanSerifSC-Regular.otf web    # 地区字形 webfont → web/fonts
 python3 wikisource.py fetch && python3 wikisource.py build  # 维基文库释义 → web/data/text
+# （可选）重新核验 1958 年影印本的页对应：pdfimages -png 该PDF IMG/p && python3 commons1958_align.py IMG output
 python3 -m http.server -d web 8000                      # 浏览器打开 http://localhost:8000
 ```
 
-`output/` 是生成物，不入库；`web/img`、`web/data` 也是生成物，但入库，供 GitHub Pages 直接发布。默认构建只生成网页需要的图：单字释义（修版）、字形、Commons 没有的 80 页整页；`--full` 生成全部（含原扫描单字图与全部 1683 页，约 1 GB）。必须经 HTTP 访问，直接双击 index.html 无法载入数据。
+`output/` 是生成物，不入库；`web/img`、`web/data` 也是生成物，但入库，供 GitHub Pages 直接发布。默认构建只生成网页需要的图：单字释义（修版）、字形，不生成整页（原书页全部从 Commons 载入）；`--full` 生成全部（含原扫描单字图与全部 1683 页，约 1 GB）。必须经 HTTP 访问，直接双击 index.html 无法载入数据。
 
 ## 功能
 
@@ -34,14 +35,21 @@ python3 -m http.server -d web 8000                      # 浏览器打开 http:/
 
 ## 整页图像来自 Wikimedia Commons
 
-Commons 上有同一套同文書局石印本的扫描（公有领域，6 册 PDF，内嵌 1424×2400 灰度图）：
-`SSID-12848503_康熙字典_1.pdf` … `SSID-12848508_康熙字典_6.pdf`。
+Commons 上有两种扫描（都是公有领域，都是同文書局本），原书页默认用第一种，设置里可切换；所选版本缺页时用另一种。网站不带本地整页图像。
+
+**中华书局 1958 年影印本**（默认）：`SSID-10035931 康熙字典 1958中華書局.pdf`，单个 PDF，1688 页，内嵌 982×1499 灰度图。
+前有 5 页（封面、书名页、出版说明），之后与本书逐页对应：PDF 页 = 本书页 + 5，1683 页全有（含原书缺页 119–124、1271–1274 与书末检字）。
+`data/commons1958_pages.json` 由 `commons1958_align.py` 生成：光盘扫描的裁切、比例与它不同，整页指纹分不开相邻页，
+所以逐页用 ORB 特征点 + RANSAC 核验（需 opencv-python）：1660 页的内点数明显高于前后 3 页；其余 23 页是空白或空界格页，逐一目检。
+分辨率不及 6 册本，但墨色清楚；页脚是“同文書局原版”（光盘本为“同文書局石印”）。
+
+**同文書局本 6 册**：`SSID-12848503_康熙字典_1.pdf` … `SSID-12848508_康熙字典_6.pdf`，内嵌 1424×2400 灰度图，墨色较淡。
 `data/commons_pages.json` 是本书页码 → (册, PDF 页) 的对照表，1683 页中 1603 页可用；
 由 `commons_align.py` 对两边页面做图像指纹比对、逐页核验生成。
+缺的 80 页：部分卷首、原书缺页 119–124、1271–1274、空白页、书末检字 1632–1683。
 
-原书页从 `thumb.wikimedia.org` 加载这 1603 页的缩略图（平时 960px，放大与整页 1280px）。
-Commons 没有的 80 页（部分卷首、原书缺页 119–124、1271–1274、空白页、书末检字 1632–1683）用本地图像，
-可在修版/原扫描之间切换。
+原书页从 `thumb.wikimedia.org` 加载缩略图（平时 960px，放大与整页 1280px）。
+6 册本缺的 80 页原先用光盘图像；1958 年本有这 80 页，经核对内容相同（75 页特征点比对，5 页为空白页），本地整页图像已删去。
 
 ## 释义文字（维基文库）
 
