@@ -93,9 +93,14 @@ def build_data():
         sc, tsc = int(r['sc'] or 0), int(r['tsc'] or 0)
         if r['kxi'].endswith('0'):
             rad_pages[ri].append(int(r['kxi'][:4]))
+        ch = r['char']
+        if not ch and r['ucode'].startswith('2-'):
+            # the disc predates CJK Ext B and leaves those characters uncoded; its code 2-XXXX
+            # is U+2XXXX (checked against Unihan kKangXi: 18,484 of 18,486 page numbers agree)
+            ch = chr(0x20000 + int(r['ucode'][2:], 16))
         py = ' '.join(x for x in (r['p1'], r['p2'], r['p3'], r['p4']) if x)
         zy = ' '.join(x for x in (r['p1_o'], r['p2_o'], r['p3_o'], r['p4_o']) if x)
-        data.append([rid, r['char'], r['ucode'], r['kxi'], ri, sc, tsc, r['torder'], r['torder_o'],
+        data.append([rid, ch, r['ucode'], r['kxi'], ri, sc, tsc, r['torder'], r['torder_o'],
                      py, zy, r['gbkcode'], r['big5'], r['rad_new'], int(r['strok_new'] or 0),
                      int(r['tstrk_new'] or 0), 1 if rid in has_entry else 0, 1 if rid in has_glyph else 0])
     # sort in book order (page.position)

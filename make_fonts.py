@@ -1,0 +1,146 @@
+#!/usr/bin/env python3
+"""Build the web fonts that draw every headword in its regional forms (地区字形).
+
+Usage:
+    python3 make_fonts.py SourceHanSerifSC-Regular.otf [WEB_DIR]   (default: web)
+
+Reads WEB_DIR/data/index.json (from build_web.py) and subsets a font to exactly the
+headwords:
+  - Source Han Serif SC (OFL): the BMP headwords (CJK Unified + Ext A, 26,259), with its
+    `locl` feature, so the page picks the mainland / Taiwan / Hong Kong / Japanese / Korean
+    form through the lang attribute (zh-Hans, zh-Hant, zh-HK, ja, ko), as
+    opencc.js.org/glyphs does. Get the full OTF from github.com/adobe-fonts/source-han-serif
+    (release branch, OTF/SimplifiedChinese/); every regional OTF holds all regional glyphs.
+    The Google Fonts "Noto Serif SC" is cut down and lacks half of the headwords.
+The Ext B headwords (18,486; Source Han has only a few hundred) are not built here: the page
+shows them in Jigmo, Jigmo SC and Jigmo TC loaded from the jigmo-webfonts CDN
+(jigmo.digitalhumanities.dev, npm @free-fonts/jigmo*).
+The subset is split into WOFF2 slices along code point order (Unicode orders by radical,
+so a radical's characters share few slices) and WEB_DIR/fonts/fonts.css declares them under
+one family with unicode-range, so a browser fetches only the slices a page needs.
+The OFL reserves the name "Source", so the subset is renamed "KX Han Serif".
+Also writes WEB_DIR/data/variants.json: for each headword whose regional forms differ, the
+groups of regions sharing a form, e.g. "STH|JK" (S zh-Hans, T zh-Hant, H zh-HK, J ja, K ko).
+Needs fonttools and brotli.
+"""
+import json, os, sys
+
+from fontTools import subset
+from fontTools.ttLib import TTFont
+
+FAMILY = 'KX Han Serif'
+SLICE = 1500  # characters per file
+REGIONS = [('S', 'ZHS '), ('T', 'ZHT '), ('H', 'ZHH '), ('J', 'JAN '), ('K', 'KOR ')]
+
+
+def locl_maps(path):
+    """Per region letter: the glyph substitutions of the font's locl feature for Han."""
+    g = TTFont(path, lazy=True)['GSUB'].table
+    hani = [s for s in g.ScriptList.ScriptRecord if s.ScriptTag == 'hani'][0].Script
+    tags = {lr.LangSysTag: lr.LangSys for lr in hani.LangSysRecord}
+    out = {}
+    for letter, tag in REGIONS:
+        m = {}
+        for fi in tags[tag].FeatureIndex:
+            fr = g.FeatureList.FeatureRecord[fi]
+            if fr.FeatureTag == 'locl':
+                for li in fr.Feature.LookupListIndex:
+                    for st in g.LookupList.Lookup[li].SubTable:
+                        st = getattr(st, 'ExtSubTable', st)
+                        m.update(getattr(st, 'mapping', {}))
+        out[letter] = m
+    return out
+
+
+def variant_groups(path, cps):
+    cmap = TTFont(path, lazy=True).getBestCmap()
+    maps = locl_maps(path)
+    out = {}
+    for c in cps:
+        groups = {}
+        for letter, _ in REGIONS:
+            g = maps[letter].get(cmap[c], cmap[c])
+            groups[g] = groups.get(g, '') + letter
+        if len(groups) > 1:
+            out[chr(c)] = '|'.join(groups.values())
+    return out
+
+
+def codepoint(r):
+    return ord(r['ch']) if r['ch'] else 0x20000 + int(r['uc'][2:], 16)
+
+
+def rename(font, family):
+    name = font['name']
+    for rec in list(name.names):
+        if rec.nameID in (1, 3, 4, 6, 16, 17, 18, 21, 22):
+            name.removeNames(nameID=rec.nameID)
+    ps = family.replace(' ', '') + '-Regular'
+    for nid, val in ((1, family), (2, 'Regular'), (3, ps), (4, family), (6, ps)):
+        name.setName(val, nid, 3, 1, 0x409)
+    if 'CFF ' in font:
+        cff = font['CFF '].cff
+        cff.fontNames = [ps]
+        top = cff.topDictIndex[0]
+        for k in ('FullName', 'FamilyName'):
+            if hasattr(top, k):
+                setattr(top, k, family)
+
+
+def make_slice(src, cps, out, family, src_note, features=()):
+    opts = subset.Options()
+    opts.flavor = 'woff2'
+    opts.layout_features = list(features)
+    opts.hinting = False
+    opts.notdef_outline = True
+    opts.name_IDs = [0, 1, 2, 3, 4, 5, 6, 13, 14]
+    opts.drop_tables += ['FFTM']
+    font = TTFont(src)
+    sub = subset.Subsetter(opts)
+    sub.populate(unicodes=cps)
+    sub.subset(font)
+    rename(font, family)
+    font['name'].setName('%s; subset of %s' % (family, src_note), 5, 3, 1, 0x409)
+    font.flavor = 'woff2'
+    font.save(out)
+
+
+def main():
+    shs = sys.argv[1]
+    web = sys.argv[2] if len(sys.argv) > 2 else 'web'
+    with open(os.path.join(web, 'data', 'index.json'), encoding='utf-8') as f:
+        d = json.load(f)
+    rows = [dict(zip(d['cols'], r)) for r in d['rows']]
+    bmp = sorted(set(c for c in map(codepoint, rows) if c < 0x10000))
+    shs_cmap = set(TTFont(shs, lazy=True).getBestCmap())
+    parts = [('shs', shs, 'Source Han Serif SC', [c for c in bmp if c in shs_cmap])]
+    missing = [c for c in bmp if c not in shs_cmap]
+
+    out = os.path.join(web, 'fonts')
+    os.makedirs(out, exist_ok=True)
+    for fn in os.listdir(out):
+        if fn.endswith('.woff2'):
+            os.remove(os.path.join(out, fn))
+    css = ['/* generated by make_fonts.py: the BMP headwords; regional forms via lang (locl) */']
+    total = 0
+    for tag, src, note, cps in parts:
+        for k in range(0, len(cps), SLICE):
+            chunk = cps[k:k + SLICE]
+            fn = 'kx-%s-%02d.woff2' % (tag, k // SLICE)
+            make_slice(src, chunk, os.path.join(out, fn), FAMILY, note, ['locl'])
+            total += os.path.getsize(os.path.join(out, fn))
+            css.append('@font-face{font-family:"%s";src:url(%s) format("woff2");font-display:swap;'
+                       'unicode-range:U+%X-%X}' % (FAMILY, fn, chunk[0], chunk[-1]))
+        print('%s: %d characters' % (note, len(cps)), file=sys.stderr)
+    with open(os.path.join(out, 'fonts.css'), 'w', encoding='utf-8') as f:
+        f.write('\n'.join(css) + '\n')
+    variants = variant_groups(shs, parts[0][3])
+    with open(os.path.join(web, 'data', 'variants.json'), 'w', encoding='utf-8') as f:
+        json.dump(variants, f, ensure_ascii=False, separators=(',', ':'))
+    print('%d headwords have differing regional forms' % len(variants), file=sys.stderr)
+    print('%d files, %.1f MB; not covered: %d %s' % (len(css) - 1, total / 2**20, len(missing),
+          ' '.join('U+%X' % c for c in missing[:20])), file=sys.stderr)
+
+
+if __name__ == '__main__':
+    main()

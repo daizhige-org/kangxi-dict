@@ -7,7 +7,9 @@
   --line: #d6cbb6;
   --red: #9e3426;
   --red-soft: #f1dcd5;
-  --serif: "Noto Serif CJK SC", "Source Han Serif SC", "Noto Serif SC", "Songti SC", "STSong", "SimSun", serif;
+  --sys-cjk: "Noto Serif CJK SC", "Noto Serif SC", "Songti SC", "STSong", "SimSun", "SimSun-ExtB";
+  --sys-serif: var(--sys-cjk), serif;              /* the reader's own fonts only */
+  --serif: var(--sys-cjk), "KX Han Serif", serif;
   --sans: system-ui, "PingFang SC", "Microsoft YaHei", "Noto Sans CJK SC", sans-serif;
 }
 * { box-sizing: border-box; }
@@ -124,7 +126,11 @@ main { flex: 1; background: var(--card); min-height: 0; }
 .info .big { width: 96px; height: 96px; border: 1px solid var(--line); background: #fff; padding: 4px; }
 .info .glyphs { display: flex; gap: 6px; }
 .info .glyphs figure { margin: 0; text-align: center; font-size: 11px; color: var(--ink2); }
-.info .glyphs img { width: 64px; height: 64px; border: 1px solid var(--line); background: #fff; display: block; }
+.info .glyphs img, .info .glyphs .modern, .info .glyphs .sys { width: 64px; height: 64px; border: 1px solid var(--line); background: #fff; display: block; }
+.info .glyphs .sys { font: 54px/64px var(--sys-serif); text-align: center; color: #000; overflow: hidden; }
+.info .glyphs .modern { font: 54px/64px "KX Han Serif"; text-align: center; color: #000; overflow: hidden; }
+.info .regional { flex-wrap: wrap; }
+.info .regional .src { flex-basis: 100%; margin: 2px 0 0; font-size: 11px; color: var(--ink2); }
 .info .uni { font: 46px/1 var(--serif); }
 .info dl { display: grid; grid-template-columns: 78px 1fr; gap: 4px 8px; margin: 0; }
 .info dt { color: var(--ink2); }

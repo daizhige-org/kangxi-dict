@@ -51,6 +51,7 @@ function loadImage(img, sources, onUse) {
 }
 const pageOf = r => parseInt(r.kxi.slice(0, 4), 10);
 const isVirtual = r => !r.kxi.endsWith('0');
+const isExtB = r => !!r.ch && r.ch.codePointAt(0) > 0xffff;
 const label = r => r.ch || `〔${r.uc}〕`;
 
 function el(tag, attrs = {}, ...kids) {
@@ -82,14 +83,46 @@ const ordStr = o => [...o].map(c => STROKE[c] || c).join('');
 
 function setStatus(t) { $('#status').textContent = t; }
 
+/* ------------------------------------------------- regional glyph forms */
+// The disc's own glyph images stay as they are; this adds renderings of the character in
+// present-day fonts. BMP headwords: Source Han Serif subset (fonts/fonts.css, family
+// "KX Han Serif") whose locl feature picks the regional form from the lang attribute, as
+// opencc.js.org/glyphs does; regions sharing a form are merged (data/variants.json).
+// Ext B headwords: Jigmo, Jigmo SC and Jigmo TC from the jigmo-webfonts CDN.
+const REGIONS = { S: ['zh-Hans', '简'], T: ['zh-Hant', '繁'], H: ['zh-HK', '港'], J: ['ja', '日'], K: ['ko', '韩'] };
+const JIGMO_CDN = 'https://jigmo.digitalhumanities.dev/';
+let jigmoLoaded = false;
+function loadJigmo() {
+  // loaded on demand: these style sheets also declare "Source Han Serif SC/TC" families
+  if (jigmoLoaded) return;
+  jigmoLoaded = true;
+  for (const f of ['jigmo.css', 'jigmo-sc.css', 'jigmo-tc.css'])
+    document.head.append(el('link', { rel: 'stylesheet', href: JIGMO_CDN + f }));
+}
+function regionalForms(r) {
+  const fig = (attrs, cap) => el('figure', {}, el('span', { class: 'modern', ...attrs }, r.ch), el('figcaption', {}, cap));
+  if (isExtB(r)) {
+    loadJigmo();
+    return el('div', { class: 'glyphs regional' },
+      ...['Jigmo', 'Jigmo SC', 'Jigmo TC'].map(f => fig({ style: `font-family:"${f}"` }, f)),
+      el('p', { class: 'src' }, 'Jigmo 字体（CC0），经 jigmo-webfonts CDN 加载'));
+  }
+  const groups = (S.variants[r.ch] || 'STHJK').split('|');
+  return el('div', { class: 'glyphs regional' },
+    ...groups.map(g => fig({ lang: REGIONS[g[0]][0] }, [...g].map(k => REGIONS[k][1]).join('·'))),
+    el('p', { class: 'src' }, groups.length > 1 ? '思源宋体（Source Han Serif）各地区字形' : '思源宋体：各地区字形相同'));
+}
+
 /* ------------------------------------------------------------ load */
 async function load() {
-  const [idx, meta, commons] = await Promise.all([
+  const [idx, meta, commons, variants] = await Promise.all([
     fetch('data/index.json').then(r => r.json()),
     fetch('data/meta.json').then(r => r.json()),
     fetch('data/commons.json').then(r => (r.ok ? r.json() : null)).catch(() => null),
+    fetch('data/variants.json').then(r => (r.ok ? r.json() : {})).catch(() => ({})),
   ]);
   S.commons = commons;
+  S.variants = variants;
   const C = idx.cols;
   S.recs = idx.rows.map((row, i) => {
     const o = {};
@@ -309,7 +342,7 @@ function renderInfo(r) {
   const rad = S.radicals[r.rad] || { ch: '?', strokes: 0 };
   const rows = [];
   const add = (k, ...v) => rows.push(el('dt', {}, k), el('dd', {}, ...v));
-  add('Unicode', r.uc.startsWith('0-') ? `U+${r.uc.slice(2)}` : `未编码（内码 ${r.uc}）`);
+  add('Unicode', /^[02]-/.test(r.uc) ? `U+${r.uc[0] === '2' ? '2' : ''}${r.uc.slice(2)}` : `未编码（内码 ${r.uc}）`);
   if (r.gbk) add('GBK', r.gbk);
   if (r.big5) add('Big5', r.big5);
   add('康熙页码', el('a', { href: `#p=${pageOf(r)}`, onclick: e => { e.preventDefault(); openPage(pageOf(r)); } }, `第 ${pageOf(r)} 页`), ` · ${r.kxi}`);
@@ -323,11 +356,13 @@ function renderInfo(r) {
   const parts = [];
   if (isVirtual(r)) parts.push(el('div', { class: 'note' }, '虚位字：原书未收此字。'));
   parts.push(el('div', { class: 'head' },
-    r.ch ? el('span', { class: 'uni' }, r.ch) : null,
-    r.gly ? el('div', { class: 'glyphs' },
-      el('figure', {}, el('img', { src: glyphUrl(r, 'old'), alt: '' }), el('figcaption', {}, '旧字形')),
-      el('figure', {}, el('img', { src: glyphUrl(r, 'new'), alt: '' }), el('figcaption', {}, '新字形'))) : null));
+    el('div', { class: 'glyphs' },
+      // the character in the reader's own fonts (no web font), then the disc's two glyph images
+      r.ch ? el('figure', {}, el('span', { class: 'sys' }, r.ch), el('figcaption', {}, '系统字形')) : null,
+      r.gly ? el('figure', {}, el('img', { src: glyphUrl(r, 'old'), alt: '' }), el('figcaption', {}, 'CD旧字形')) : null,
+      r.gly ? el('figure', {}, el('img', { src: glyphUrl(r, 'new'), alt: '' }), el('figcaption', {}, 'CD新字形')) : null)));
   parts.push(el('dl', {}, rows));
+  if (r.ch) parts.push(el('h3', {}, '地区字形'), regionalForms(r));
 
   const rel = parseRel(r.ch && S.rel[r.ch]);
   if (rel.length) {
@@ -409,7 +444,7 @@ function renderPage() {
     for (const r of recs) box.append(el('a', {
       class: S.cur === r ? 'on' : '', title: `${label(r)} ${r.kxi}`,
       onclick: () => openChar(r, recs, recs.indexOf(r)),
-    }, r.ch || (r.gly ? el('img', { src: glyphUrl(r), alt: r.uc }) : r.uc)));
+    }, r.ch && !isExtB(r) ? r.ch : (r.gly ? el('img', { src: glyphUrl(r), alt: r.uc }) : r.uc)));
   }
   // highlight toc: the entry just clicked, otherwise every entry starting on the latest page <= p
   // (several radicals can start on the same page, e.g. 龜 and 龠 on 1538)

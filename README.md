@@ -7,7 +7,8 @@
 ```sh
 pip install pycryptodome pillow
 python3 extract_kangxi.py DISC1.iso DISC2.iso output   # 解密导出 → output/
-python3 build_web.py output web                         # 转 PNG + 生成 JSON → web/img, web/data（约 280 MB）
+python3 build_web.py output web                         # 转 PNG + 生成 JSON → web/img, web/data（约 270 MB）
+python3 make_fonts.py SourceHanSerifSC-Regular.otf web    # 地区字形 webfont → web/fonts
 python3 -m http.server -d web 8000                      # 浏览器打开 http://localhost:8000
 ```
 
@@ -41,3 +42,16 @@ Commons 没有的 80 页（部分卷首、原书缺页 119–124、1271–1274�
 把 Source 设为 “GitHub Actions”；`.github/workflows/pages.yml` 会在每次推送 main 时发布 `web/`。
 页面图像从 `thumb.wikimedia.org` 加载，其余资源都是相对路径，可部署在任意子路径下。
 
+## 地区字形
+
+单字信息保留光盘的旧字形、新字形原图，另加一栏“地区字形”，用现代字体显示该字的各地写法（做法参考 opencc.js.org/glyphs）：
+
+- CJK 基本区 + 扩展 A（26,259 字）：`make_fonts.py` 把完整版思源宋体（Source Han Serif，OFL）子集化到这些字，
+  保留 `locl` 特性，切成 18 个 woff2（约 11 MB）放在 `web/fonts/`；页面用 `lang`（zh-Hans / zh-Hant / zh-HK / ja / ko）
+  选出简、繁、港、日、韩字形，写法相同的地区合并显示（`web/data/variants.json`，12,548 字各地写法不同）。
+  按 OFL 保留字体名的要求，子集改名为 “KX Han Serif”。需用 Adobe 的完整版 OTF；Google Fonts 上的 Noto Serif SC 是删减版。
+- 扩展 B（18,486 字）：Jigmo、Jigmo SC、Jigmo TC（CC0），打开扩展 B 字时才从 jigmo-webfonts CDN
+  （`jigmo.digitalhumanities.dev`）加载，不放在本项目里。
+
+光盘没有给扩展 B 字编码，其内码 `2-XXXX` 即 U+2XXXX：18,486 字中有 18,484 字的康熙页码与 Unihan `kKangXi` 一致。
+`build_web.py` 据此补上这些字，所以它们也能搜索。
