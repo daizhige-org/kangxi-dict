@@ -159,20 +159,28 @@ async function showText(r, box) {
   const [si, status, head, text] = e;
   const title = f.src[si];
   if (/[\u{20000}-\u{3FFFF}]/u.test(text)) loadJigmo();   // Ext B and later characters in the text
-  const paras = text.split('\n').map(line => {
+  // The text comes laid out as on Wikisource (wikisource.py app_text): a line per reading or
+  // sense, 〖書名〗 for the print's boxed titles ({{圆角框}}), ⟦n⟧ for a 考證 note listed after
+  // the entry as "考證：⟦n⟧…", then 備考/補遺 lines and the 考證 written as lines.
+  const inline = s => s.split(/(〖[^〖〗]+〗|⟦\d+⟧|〔古文〕(?:〈[^〉]+〉|[^《〖〔（〈。，、；：\s])+)/u).map(x => {
+    if (x.startsWith('〖')) return el('span', { class: 'kuang' }, x.slice(1, -1));
+    if (x.startsWith('⟦')) return el('sup', { class: 'ws-ref' }, `[${x.slice(1, -1)}]`);
+    // 古文: the print sets the label small and the forms at headword size
+    if (x.startsWith('〔古文〕')) return el('span', { class: 'gw' }, el('small', {}, '古文'), el('span', {}, x.slice(4)));
+    return x;
+  }).filter(x => x !== '');
+  const lines = text.split('\n');
+  const kz = lines.filter(l => l.startsWith('考證：')).map(l => l.slice(3));
+  const paras = lines.filter(l => !l.startsWith('考證：')).map(line => {
     const m = TEXT_LABEL.exec(line);
-    if (m) return el('p', { class: 'ws-add' }, el('b', {}, m[1]), line.slice(m[0].length));
-    // 〔古文〕 forms: the print sets the label small and the forms at headword size
-    // and the entry goes on on the next line
-    const parts = line.split(/〔古文〕((?:〈[^〉]+〉|[^《〔（〈。，、；：\s])+)/u);
-    const gw = s => el('span', { class: 'gw' }, el('small', {}, '古文'), el('span', {}, s));
-    if (parts.length > 1 && parts[0] === '') {
-      const rest = parts.slice(2);
-      return [el('p', { class: 'ws-gw' }, gw(parts[1])),
-              rest.join('') ? el('p', {}, ...rest.map((s, i) => i % 2 ? gw(s) : s)) : null];
-    }
-    return el('p', {}, ...parts.map((s, i) => i % 2 ? gw(s) : s));
-  }).flat().filter(Boolean);
+    if (m) return el('p', { class: 'ws-add' }, el('b', {}, m[1]), ...inline(line.slice(m[0].length)));
+    return el('p', { class: /^〔古文〕/.test(line) ? 'ws-ln ws-gw' : 'ws-ln' }, ...inline(line));
+  });
+  if (kz.length) paras.push(el('div', { class: 'ws-kz' }, el('b', {}, '【考證】'),
+    ...kz.map(l => {
+      const n = /^⟦(\d+)⟧/.exec(l);
+      return el('p', {}, n ? el('span', { class: 'ws-kz-n' }, `${n[1]}.`) : null, ...inline(n ? l.slice(n[0].length) : l));
+    })));
   box.replaceChildren(...[
     el('h3', {}, '释义', el('small', {}, '维基文库整理本')),
     status === 'check' ? el('p', { class: 'ws-warn' }, '自动对齐可能有误：文字长短与字条图不相称，请对照字条图。') : null,

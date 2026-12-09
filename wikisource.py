@@ -137,9 +137,10 @@ def clean(t):
 # lines (359 pages; the cuts fall before book titles, mid-sense), and "字：釋義" paragraphs
 # (3,069 pages). unified() writes every entry under a "==字==" heading (an anchor per headword)
 # and normalize() brings its text to the conventions of the book:
-#   the entry in ":" lines: the 古文 forms, then a line per reading or sense (。又) and per ○按;
+#   the entry in ":" lines: the 古文 forms ({{small|古文}}, no 〔〕), then a line per reading or sense (。又) and per ○按;
 #   [[links]] kept as they are;
-#   註/疏/傳/箋 boxed like book titles in the print, so 《註》, never small text ({{*|註：…}});
+#   book titles in 〖〗 (boxed in the print); 註/疏/傳/箋 boxed like them, so 〖註〗, never small
+#   text ({{*|註：…}});
 #   ○ before 按 (the print's circle; Wikisource also has ◎ and 〇);
 #   𠀤 for 並 in "𠀤某某切 / 𠀤音" (the print's form; a few pages have 𡘋 or 並);
 #   考證 (王引之, not in the entry image): <ref> notes stay where they are; after each entry that has
@@ -148,9 +149,10 @@ def clean(t):
 #   備考/補遺 (appendices of the book, merged in by Wikisource) as lines of their own;
 #   unencoded characters as 〈部件〉 (some pages write <火果>, which a browser swallows).
 # 〔古文〕 and the forms after it (up to the first book title, bracket or punctuation)
-GUWEN = r'〔古文〕(?:〈[^〉]+〉|[^《〔（〈。，、；：\s])+'
+GUWEN = r'〔古文〕(?:〈[^〉]+〉|[^《〖〔（〈。，、；：\s])+'
 NOTE = re.compile(r'^(考證|補遺|備考)[：:]\s*(.*)$')
 CJK = r'[㐀-鿿\U00020000-\U0003ffff]'
+BOOK = str.maketrans('《》', '〖〗')
 
 
 def _small(m):
@@ -198,7 +200,12 @@ def normalize(raw):
     b = re.sub(r'(?<![《〔㐀-鿿])(註|疏|箋)[：:]', r'《\1》', b)
     b = re.sub(r'(?<=%s),' % CJK, '，', b)
     b = re.sub(r'(?<=%s);' % CJK, '；', b)
+    own = [(k, re.sub(r'[◎〇](?=《?按)|[◎〇](?=\S)', '○', v)) for k, v in own]   # notes too
     put = lambda x: re.sub('\0(\\d+)\0', lambda m: keep[int(m.group(1))], x)
+    # book titles (and 《註》《疏》) in hollow lenticular brackets 〖〗: the print boxes them, and
+    # 《》 would read as modern punctuation. Character for character, so <ref> notes, 考證 and the
+    # few unbalanced 《 on Wikisource are mapped the same way
+    put = lambda x, p=put: p(x).translate(BOOK)
     return put(b), [(k, put(v)) for k, v in own]
 
 
@@ -219,19 +226,28 @@ def lines(body):
     return [re.sub('\0(\\d+)\0', lambda m: keep[int(m.group(1))], x) for x in t.split('\n') if x]
 
 
+def kuang(t):
+    """〖書名〗 -> {{圆角框|書名}} (Template:圆角框: the print's rounded box, with hidden 〖〗 for plain
+    text); <ref> notes inside get the same, so the whole page reads one way. An unbalanced 〖 (43
+    entries on Wikisource) stays as it is"""
+    return re.sub(r'〖([^〖〗]+)〗', r'{{圆角框|\1}}', t)
+
+
 def unified(ch, raw, mark=''):
     """one entry in the unified wikitext format: a "==字==" heading (MediaWiki makes it an
     anchor, 康熙字典/人部/十畫#傀), the entry as ":" lines (see lines()), 備考/補遺 as paragraphs of their
     own (blank lines: a single newline would run them into the entry when rendered), then
     【考證】 with the entry's <ref> notes and the 考證 written out as lines"""
     body, notes = normalize(raw)
-    out = ['==%s%s==\n%s' % (mark, ch, '\n'.join(':' + x for x in lines(body)))]
-    out += ['%s：%s' % n for n in notes if n[0] != '考證']
+    # 古文: a small label in the print, no brackets; the forms after it at full size
+    ls = [kuang(re.sub(r'〔古文〕', '{{small|古文}}', x)) for x in lines(body)]
+    out = ['==%s%s==\n%s' % (mark, ch, '\n'.join(':' + x for x in ls))]
+    out += ['%s：%s' % (k, kuang(v)) for k, v in notes if k != '考證']
     kz = [v for k, v in notes if k == '考證']
     ref = '<ref' in '\n'.join([body] + [v for _, v in notes])
     if ref or kz:
         out.append('【考證】' + ('\n<references/>' if ref else ''))
-        out += kz
+        out += [kuang(v) for v in kz]
     return '\n\n'.join(out)
 
 
@@ -240,10 +256,107 @@ def unified_page(title, text):
     heading is kept; the page-level "==考證==" section with its <references/> is dropped, the
     notes now being listed under each entry."""
     es = [e for e in entries({title: {'text': text}})]
+    if not es:
+        return text if text.endswith('\n') else text + '\n'    # e.g. 人部/人部: only a <pages/> transclusion
     first = re.search(r'^(==[^=\n]+==\s*$|[^\s：:=<>{}\[\]]{1,2}[：:])', text, re.M)
     head = text[:first.start()].strip() if first else ''
     return '\n\n'.join(([head] if head else []) + [unified(e[3], e[5], e[6]) for e in es]) + '\n'
 
+
+
+# ---------------------------------------------------------------- the app's text
+# The site shows an entry the way unified() lays it out on Wikisource, as plain lines:
+#   the entry's lines (lines()); book titles and 註/疏 in 〖〗 (drawn as boxes like {{圆角框}});
+#   <ref> notes as ⟦n⟧ in the text, listed after the entry as "考證：⟦n⟧…"; a named ref
+#   used again gets the same number; [[links]] reduced to their text;
+#   then 備考/補遺 lines ("備考：…"), the <ref> notes, and the 考證 written as lines ("考證：…").
+REFMARK = '⟦%d⟧'
+_REF = re.compile(r'<ref(?:\s+name\s*=\s*"?([^">/]+?)"?)?\s*>(.*?)</ref>|<ref\s+name\s*=\s*"?([^">/]+?)"?\s*/>', re.S)
+
+
+def _delink(t):
+    t = re.sub(r'\[\[(?:[^|\]]*\|)?([^\]]*)\]\]', r'\1', t)
+    return re.sub(r'<[^<>]+>', '', t)
+
+
+def app_text(raw):
+    body, notes = normalize(raw)
+    refs, names = [], {}
+
+    def ref(m):
+        name = (m.group(1) or m.group(3) or '').strip()
+        if m.group(2) is not None:
+            refs.append(_delink(m.group(2)).strip())
+            n = len(refs)
+            if name:
+                names[name] = n
+        else:
+            n = names.get(name)
+        return REFMARK % n if n else ''
+    out = [_delink(_REF.sub(ref, x)) for x in lines(body)]
+    out += ['%s：%s' % (k, _delink(_REF.sub(ref, v))) for k, v in notes if k != '考證']
+    out += ['考證：' + REFMARK % (i + 1) + r for i, r in enumerate(refs)]
+    out += ['考證：' + _delink(_REF.sub(ref, v)) for k, v in notes if k == '考證']
+    return '\n'.join(x for x in out if x)
+
+# ---------------------------------------------------------------- page frame
+# Every page gets a {{Header}} (the book, the section, previous / next page in book order) and
+# {{康熙字典部首}} (Template:康熙字典部首: radical list and the radical's stroke pages) at the end.
+# nocat=1: times=清 would put every page in Category:清朝 (section= does not stop that one)
+# Book order: the 214 radicals; in each, the radical's own page (人部/人部), then by strokes.
+# Left out of the order: pages that duplicate others (𠂆部 = 厂部; 部/四畫 = 歹部/四畫;
+# 人部/一畫 = 人部/二畫, 人部 having no 一畫).
+DUPES = re.compile(r'^康熙字典/(𠂆部(/.*)?|部/四畫|人部/一畫)$')   # 人部/一畫: an older copy of 人部/二畫
+
+
+def sub_strokes(rad, sub):
+    """'人部' under 人部 -> 0; '六畫' -> 6; '三部' (鼎部 has a few pages so named) -> 3"""
+    return 0 if sub == rad + '部' else strokes(sub[:-1] + '畫')
+
+
+def book_order(titles, radicals):
+    """content pages (康熙字典/<部>/<sub>) in book order; radicals = the 214 radical characters"""
+    by = collections.defaultdict(list)
+    for t in titles:
+        m = re.fullmatch(r'康熙字典/([^/]+)部/([^/]+)', t)
+        if m and not DUPES.match(t):
+            by[m.group(1)].append((sub_strokes(m.group(1), m.group(2)), t))
+    return [t for r in radicals for _, t in sorted(by.get(r, []))]
+
+
+def _label(t, here):
+    """link text for a neighbour: '五畫' within the radical, '儿部' / '亠部十三畫' across"""
+    rad, sub = t.split('/')[1:]
+    return '[[%s|%s]]' % (t, sub if rad == here else (sub if sub == rad else rad + sub))
+
+
+def header(title, order):
+    """{{Header}} for a content page; order = book_order(...)"""
+    i = order.index(title)
+    rad, sub = title.split('/')[1:]
+    nb = lambda j: _label(order[j], rad) if 0 <= j < len(order) else ''
+    return ('{{Header\n|title=[[康熙字典]]\n|section=[[康熙字典/%s|%s]] %s\n|times=清\n|nocat=1\n'
+            '|previous=%s\n|next=%s\n}}' % (rad, rad, '' if sub == rad else sub, nb(i - 1), nb(i + 1))
+            ).replace(' \n', '\n')
+
+
+def index_header(rad, radicals):
+    """{{Header}} for a radical's list page 康熙字典/<部>; radicals = the 214 as page names (人部)"""
+    i = radicals.index(rad)
+    nb = lambda j: '[[康熙字典/%s|%s]]' % (radicals[j], radicals[j]) if 0 <= j < len(radicals) else ''
+    return '{{Header\n|title=[[康熙字典]]\n|section=%s\n|times=清\n|nocat=1\n|previous=%s\n|next=%s\n}}' % (
+        rad, nb(i - 1), nb(i + 1))
+
+
+def index_page(rad, radicals):
+    """a radical's page 康熙字典/<部>: the header and the navigation, which lists the radical's
+    stroke pages (so no list of its own)"""
+    return '%s\n{{康熙字典部首|部=%s}}\n' % (index_header(rad, radicals), rad)
+
+
+def framed(head, body):
+    """header on top, the radical navigation at the end"""
+    return '%s\n%s\n\n{{康熙字典部首}}\n' % (head, body.strip('\n'))
 
 def hanzi(t):
     return sum(1 for c in t if '㐀' <= c <= '鿿' or c > '￿')
@@ -280,7 +393,7 @@ def build(cache, web):
     # check each pair against the entry image: area per character, robust over all pairs
     texts, size = {}, {}
     for rid, (how, e) in pairs.items():
-        texts[rid] = clean(e[5])
+        texts[rid] = app_text(e[5])
         main = re.sub(r'\n(考證|補遺|備考)：.*', '', texts[rid], flags=re.S)
         size[rid] = hanzi(main)
     area = {}
